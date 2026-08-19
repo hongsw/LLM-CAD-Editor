@@ -23,9 +23,10 @@ import FreeCAD  # noqa: E402
 def close_freecad_documents():
     """Close every document a test opens, so each backend gets a fresh one.
 
-    `FreeCAD.newDocument("LLMCAD")` does not collide — FreeCAD uniquifies the
-    name (LLMCAD, LLMCAD1, ...) — but the documents leak for the whole session,
-    so tear them down to keep tests hermetic.
+    `compile_program` closes a backend it mints itself, but `build()` passes its
+    own, and a caller-supplied backend is deliberately left open. Those documents
+    would otherwise survive the whole session, so tear them down here to keep the
+    tests hermetic.
     """
     before = set(FreeCAD.listDocuments())
     yield
@@ -131,7 +132,7 @@ def test_unit_suffix_is_dropped_and_the_magnitude_is_used_verbatim():
 # --- multi-statement programs ---------------------------------------------------
 
 
-def test_multi_statement_program_builds_every_solid_and_finish_returns_the_last_named():
+def test_multi_statement_program_builds_every_solid_and_finish_fuses_them():
     source = (
         "a = sketch(plane=XY, rect=[w=1, h=1]);\n"
         "b = sketch(plane=XY, circle=[center=origin, r=10]);\n"
@@ -146,26 +147,46 @@ def test_multi_statement_program_builds_every_solid_and_finish_returns_the_last_
     assert backend.objects["big"].Shape.Volume == pytest.approx(math.pi * 10**2 * 100)
     assert backend.objects["small"].Shape.Volume == pytest.approx(1.0)
 
-    # finish() returns solids[-1] by dict-insertion order — the unit cube, not the fusion.
-    assert shape.Volume == pytest.approx(1.0)
-    assert len(shape.Faces) == 6
-    assert (
-        shape.BoundBox.XLength,
-        shape.BoundBox.YLength,
-        shape.BoundBox.ZLength,
-    ) == pytest.approx((1.0, 1.0, 1.0))
-
-
-def test_finish_selection_follows_declaration_order_not_size():
-    """Same two solids, reversed declaration order -> the other one comes back."""
-    shape = build(
-        "a = sketch(plane=XY, rect=[w=1, h=1]);\n"
-        "b = sketch(plane=XY, circle=[center=origin, r=10]);\n"
-        "small = extrude(profile=a, length=1);\n"
-        "big = extrude(profile=b, length=100);"
-    )
+    # finish() returns the whole model. The unit cube sits inside the cylinder, so
+    # the fusion is the cylinder — notably NOT the sum, which would double-count it.
     assert shape.Volume == pytest.approx(math.pi * 10**2 * 100)
-    assert len(shape.Faces) == 3
+
+
+def test_finish_result_is_independent_of_declaration_order():
+    """Reversing the declaration order must not change the model that comes back.
+
+    Regression for the defect where `finish()` returned `solids[-1]`, so the same
+    two solids yielded whichever one happened to be declared last.
+    """
+    prefix = "a = sketch(plane=XY, rect=[w=1, h=1]);\nb = sketch(plane=XY, circle=[center=origin, r=10]);\n"
+    forward = build(prefix + "small = extrude(profile=a, length=1);\nbig = extrude(profile=b, length=100);")
+    reverse = build(prefix + "big = extrude(profile=b, length=100);\nsmall = extrude(profile=a, length=1);")
+    assert forward.Volume == pytest.approx(reverse.Volume)
+    assert _extents(forward) == pytest.approx(_extents(reverse))
+
+
+def test_finish_does_not_double_count_overlapping_solids():
+    """A boss standing on a base must fuse, not sum — otherwise every IoU metric inflates."""
+    shape = build(
+        "base = sketch(plane=XY, rect=[w=100, h=100]);\n"
+        "b = extrude(profile=base, length=10);\n"
+        "sk = sketch(plane=XY, circle=[center=b.axis, r=5]);\n"
+        "post = extrude(profile=sk, length=20);"
+    )
+    overlap = math.pi * 5**2 * 10  # the boss's lower 10 mm sits inside the base
+    assert shape.Volume == pytest.approx(100000 + math.pi * 5**2 * 20 - overlap)
+    assert shape.Volume != pytest.approx(100000 + math.pi * 5**2 * 20)
+
+
+def test_finish_keeps_solids_that_do_not_overlap():
+    """Fusing must not drop a body just because it is disjoint from the others."""
+    shape = build(
+        "a = sketch(plane=XY, rect=[w=2, h=2]);\none = extrude(profile=a, length=2);\n"
+        "b = sketch(plane=XZ, rect=[w=2, h=2]);\ntwo = extrude(profile=b, length=2);"
+    )
+    # (0,0,0)-(2,2,2) and (0,-2,0)-(2,0,2): face-to-face, no shared volume.
+    assert shape.Volume == pytest.approx(16.0)
+    assert _extents(shape) == pytest.approx((0.0, -2.0, 0.0, 2.0, 2.0, 2.0))
 
 
 def test_unnamed_extrude_statement_still_produces_a_real_solid():
@@ -190,9 +211,314 @@ def test_circle_wins_over_rect_when_a_sketch_carries_both():
     assert shape.BoundBox.XLength == pytest.approx(2.0)
 
 
-def test_zero_radius_cylinder_is_a_degenerate_but_returned_solid():
-    """makeCylinder(0, L) does not raise (unlike makeBox with a zero side)."""
-    shape = build("sk = sketch(plane=XY, circle=[center=origin, r=0]);\nb = extrude(profile=sk, length=3);")
-    assert shape.ShapeType == "Solid"
-    assert shape.Volume == pytest.approx(0.0)
-    assert not shape.isValid()  # OCCT itself flags the degenerate result
+def test_degenerate_dimensions_are_rejected_symmetrically():
+    """A zero radius is refused just like a zero box side.
+
+    `Part.makeBox` refuses non-positive sides but `Part.makeCylinder` accepts them
+    and returns an invalid solid, so the two profile branches used to validate
+    differently. The backend now checks both before calling the kernel.
+    """
+    from dsl.compiler import CompileError
+
+    with pytest.raises(CompileError, match="circle r must be positive"):
+        build("sk = sketch(plane=XY, circle=[center=origin, r=0]);\nb = extrude(profile=sk, length=3);")
+    with pytest.raises(CompileError, match="rect w must be positive"):
+        build("sk = sketch(plane=XY, rect=[w=0, h=3]);\nb = extrude(profile=sk, length=3);")
+
+
+def test_negative_extrude_length_is_rejected_for_both_profile_shapes():
+    """A negative length used to build an inside-out cylinder whose .Volume raised.
+
+    The raw `Base.FreeCADError` surfaced later, from a shape handed back by a
+    *successful* compile, so it was neither CompileError nor countable by the
+    per-layer metrics. The rect branch already raised; both now do.
+    """
+    from dsl.compiler import CompileError
+
+    for profile in ("circle=[center=origin, r=2]", "rect=[w=2, h=3]"):
+        with pytest.raises(CompileError, match="extrude length must be positive"):
+            build(f"sk = sketch(plane=XY, {profile});\nb = extrude(profile=sk, length=-4);")
+
+
+def test_a_solid_the_kernel_flags_as_invalid_never_escapes():
+    """Dimensions above zero but below OCCT's tolerance still yield an invalid solid.
+
+    `_positive` cannot catch this — it is a kernel tolerance, not a semantic rule —
+    so finish() checks isValid() as the backstop.
+    """
+    from dsl.compiler import CompileError
+
+    with pytest.raises(CompileError, match="program produced an invalid solid"):
+        build(
+            "sk = sketch(plane=XY, circle=[center=origin, r=0.0000000001]);\nb = extrude(profile=sk, length=1);"
+        )
+
+
+def test_a_user_feature_named_like_an_auto_name_is_not_clobbered():
+    """`__op_1` is a legal identifier (grammar.md §2) and used to collide with auto-minted names.
+
+    The unnamed statement was auto-named `__op_1`, overwrote the user's sketch in
+    `self.objects`, and the later extrude silently used the wrong profile — the
+    registry never saw the auto-name, so its uniqueness guard could not help.
+    """
+    shape = build(
+        "__op_1 = sketch(plane=XY, circle=[center=origin, r=1]);\n"
+        "sketch(plane=XY, rect=[w=100, h=100]);\n"
+        "b = extrude(profile=__op_1, length=1);"
+    )
+    # The program describes a cylinder r=1 length=1; the defect returned the 100x100 box.
+    assert shape.Volume == pytest.approx(math.pi * 1**2 * 1)
+
+
+def test_an_unnamed_statements_solid_survives_a_later_user_feature_of_that_name():
+    shape = build(
+        "a = sketch(plane=XY, rect=[w=2, h=2]);\n"
+        "extrude(profile=a, length=2);\n"
+        "__op_1 = sketch(plane=XY, rect=[w=9, h=9]);"
+    )
+    # The anonymous extrude is no longer overwritten, so the program still has a solid.
+    assert shape.Volume == pytest.approx(8.0)
+
+
+# --- sketch placement: plane, dir and center (issues #3 / #4) -------------------
+
+
+def _extents(shape):
+    b = shape.BoundBox
+    return tuple(round(v, 6) for v in (b.XMin, b.YMin, b.ZMin, b.XMax, b.YMax, b.ZMax))
+
+
+@pytest.mark.parametrize(
+    ("plane", "expected"),
+    [
+        ("XY", (0.0, 0.0, 0.0, 1.0, 2.0, 3.0)),
+        ("XZ", (0.0, -3.0, 0.0, 1.0, 0.0, 2.0)),
+        ("YZ", (0.0, 0.0, 0.0, 3.0, 1.0, 2.0)),
+    ],
+)
+def test_sketch_plane_orients_the_solid(plane, expected):
+    """`plane` selects the sketch frame; w/h lie in it and the extrusion follows its normal.
+
+    Regression for the defect where `plane` was parsed, stored and then discarded,
+    so XY/XZ/YZ all produced the identical solid.
+    """
+    shape = build(f"sk = sketch(plane={plane}, rect=[w=1, h=2]);\nb = extrude(profile=sk, length=3);")
+    assert shape.Volume == pytest.approx(6.0)
+    assert _extents(shape) == pytest.approx(expected)
+
+
+def test_the_three_planes_produce_distinct_geometry():
+    """The bug's signature was that all three planes compared equal — pin that they do not."""
+    boxes = {
+        p: _extents(build(f"sk = sketch(plane={p}, rect=[w=1, h=2]);\nb = extrude(profile=sk, length=3);"))
+        for p in ("XY", "XZ", "YZ")
+    }
+    assert len(set(boxes.values())) == 3, boxes
+
+
+def test_circle_plane_orients_the_cylinder_axis():
+    """A cylinder's axis follows the sketch plane normal, not always +Z."""
+    shape = build("sk = sketch(plane=YZ, circle=[center=origin, r=5]);\nb = extrude(profile=sk, length=3);")
+    assert shape.Volume == pytest.approx(math.pi * 25 * 3)
+    # Extruded along +X, so X spans the length and Y/Z span the diameter.
+    assert _extents(shape) == pytest.approx((0.0, -5.0, -5.0, 3.0, 5.0, 5.0))
+
+
+def test_center_on_a_feature_axis_anchors_the_profile_there():
+    """`center=b.axis` must place the profile on b's axis, not at the global origin.
+
+    grammar.md §1.1 makes symbolic anchoring the point of the language; the defect
+    compiled `center=b.axis` and `center=origin` to identical geometry.
+    """
+    base = "base = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=base, length=10);\n"
+
+    def boss(center: str):
+        """The boss on its own — finish() returns the fused model, so inspect the feature."""
+        backend = FreeCADBackend()
+        compile_program(
+            parse(
+                base
+                + f"sk = sketch(plane=XY, circle=[center={center}, r=5]);\np = extrude(profile=sk, length=20);"
+            ),
+            backend,
+        )
+        return _extents(backend.objects["p"].Shape)
+
+    # b spans (0,0)-(100,100), so its axis is at x=50, y=50.
+    assert boss("b.axis") == pytest.approx((45.0, 45.0, 0.0, 55.0, 55.0, 20.0))
+    assert boss("origin") == pytest.approx((-5.0, -5.0, 0.0, 5.0, 5.0, 20.0))
+    assert boss("b.axis") != boss("origin")
+
+
+def test_dir_parallel_to_the_plane_normal_is_accepted():
+    """`dir` naming the same axis as the plane normal is a no-op, not an error."""
+    with_dir = build("sk = sketch(plane=XY, rect=[w=1, h=2]);\nb = extrude(profile=sk, length=3, dir=XY);")
+    without = build("sk = sketch(plane=XY, rect=[w=1, h=2]);\nb = extrude(profile=sk, length=3);")
+    assert _extents(with_dir) == pytest.approx(_extents(without))
+
+
+def test_oblique_extrusion_is_rejected_rather_than_silently_ignored():
+    """`dir` across the sketch plane cannot be expressed yet, so it must raise.
+
+    The defect silently ignored `dir` entirely, so dir=XZ on an XY sketch produced
+    a +Z extrusion with no complaint.
+    """
+    from dsl.compiler import CompileError
+
+    with pytest.raises(CompileError, match="oblique extrusion is not supported"):
+        build("sk = sketch(plane=XY, rect=[w=1, h=2]);\nb = extrude(profile=sk, length=3, dir=XZ);")
+
+
+def test_unresolvable_anchor_raises_instead_of_defaulting_to_origin():
+    """A role the backend cannot resolve yet must fail loudly, not quietly become origin."""
+    from dsl.compiler import CompileError
+
+    base = "base = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=base, length=10);\n"
+    with pytest.raises(CompileError, match="not resolvable yet"):
+        build(
+            base
+            + "sk = sketch(plane=XY, circle=[center=b.face_top, r=5]);\np = extrude(profile=sk, length=20);"
+        )
+
+
+# --- backend reuse across programs (issue #7) -----------------------------------
+
+
+def test_reused_backend_does_not_return_the_previous_programs_solid():
+    """`compile_program` rebuilds the registry each call, so the backend must too.
+
+    Regression for the defect where `self.objects` outlived the call and re-binding
+    a name kept its original insertion slot, so a second program returned the first
+    program's solid.
+    """
+    backend = FreeCADBackend()
+    first = compile_program(
+        parse(
+            "a = sketch(plane=XY, rect=[w=1, h=1]);\nb1 = extrude(profile=a, length=1);\n"
+            "c = sketch(plane=XY, rect=[w=2, h=2]);\nb2 = extrude(profile=c, length=2);"
+        ),
+        backend,
+    )
+    assert first.Volume == pytest.approx(8.0)  # the unit cube is inside the 2-cube
+
+    second = compile_program(
+        parse("a = sketch(plane=XY, rect=[w=10, h=10]);\nb1 = extrude(profile=a, length=10);"),
+        backend,
+    )
+    assert second.Volume == pytest.approx(1000.0)
+
+
+def test_reused_backend_does_not_orphan_superseded_document_objects():
+    """The defect left names like ['b1', 'b2', 'b001'] behind in the document."""
+    backend = FreeCADBackend()
+    compile_program(
+        parse(
+            "a = sketch(plane=XY, rect=[w=1, h=1]);\nb1 = extrude(profile=a, length=1);\n"
+            "c = sketch(plane=XY, rect=[w=2, h=2]);\nb2 = extrude(profile=c, length=2);"
+        ),
+        backend,
+    )
+    compile_program(
+        parse("a = sketch(plane=XY, rect=[w=10, h=10]);\nb1 = extrude(profile=a, length=10);"),
+        backend,
+    )
+    assert [obj.Name for obj in backend.doc.Objects] == ["b1"]
+    assert set(backend.objects) == {"a", "b1"}
+
+
+def test_reset_clears_state_without_closing_the_document():
+    backend = FreeCADBackend()
+    compile_program(
+        parse("a = sketch(plane=XY, rect=[w=1, h=1]);\nb = extrude(profile=a, length=1);"), backend
+    )
+    backend.reset()
+    assert backend.objects == {}
+    assert backend.axes == {}
+    assert backend.doc.Objects == []
+
+
+# --- document lifecycle (issue #9) ----------------------------------------------
+
+
+def _open_docs():
+    return set(FreeCAD.listDocuments())
+
+
+def test_compile_program_closes_the_backend_it_mints():
+    """Every FreeCADBackend() used to leak a document for the life of the process."""
+    before = _open_docs()
+    for _ in range(5):
+        compile_program(parse("sk = sketch(plane=XY, rect=[w=2, h=3]);\nb = extrude(profile=sk, length=4);"))
+    assert _open_docs() == before
+
+
+def test_a_failed_compile_also_closes_its_document():
+    """Failed compiles leaked too — exactly the shape of a self-repair loop."""
+    from dsl.compiler import CompileError
+
+    before = _open_docs()
+    for _ in range(5):
+        with pytest.raises(CompileError):
+            compile_program(
+                parse(
+                    "sk = sketch(plane=XY, circle=[center=origin, r=0]);\nb = extrude(profile=sk, length=3);"
+                )
+            )
+    assert _open_docs() == before
+
+
+def test_the_returned_shape_outlives_the_closed_document():
+    """Closing the document must not invalidate the solid the caller was handed.
+
+    OCCT reference-counts shapes, so this holds — but it is the assumption that
+    makes closing safe at all, so pin it.
+    """
+    shape = compile_program(
+        parse("sk = sketch(plane=XY, rect=[w=2, h=3]);\nb = extrude(profile=sk, length=4);")
+    )
+    assert shape.Volume == pytest.approx(24.0)
+    assert shape.isValid()
+    assert _extents(shape) == pytest.approx((0.0, 0.0, 0.0, 2.0, 3.0, 4.0))
+
+
+def test_a_caller_supplied_backend_is_not_closed():
+    """Ownership: compile_program releases only the backend it created itself."""
+    backend = FreeCADBackend()
+    try:
+        compile_program(
+            parse("sk = sketch(plane=XY, rect=[w=2, h=3]);\nb = extrude(profile=sk, length=4);"), backend
+        )
+        assert backend.doc is not None
+        assert [obj.Name for obj in backend.doc.Objects] == ["b"]
+    finally:
+        backend.close()
+
+
+def test_backend_is_a_context_manager():
+    before = _open_docs()
+    with FreeCADBackend() as backend:
+        compile_program(
+            parse("sk = sketch(plane=XY, rect=[w=2, h=3]);\nb = extrude(profile=sk, length=4);"), backend
+        )
+        assert backend.doc is not None
+    assert backend.doc is None
+    assert _open_docs() == before
+
+
+def test_close_is_idempotent():
+    backend = FreeCADBackend()
+    backend.close()
+    backend.close()  # must not raise
+    assert backend.doc is None
+    assert backend.objects == {}
+
+
+def test_using_a_closed_backend_fails_with_a_clear_message():
+    from dsl.compiler import CompileError
+
+    backend = FreeCADBackend()
+    backend.close()
+    with pytest.raises(CompileError, match="has been closed"):
+        compile_program(
+            parse("sk = sketch(plane=XY, rect=[w=2, h=3]);\nb = extrude(profile=sk, length=4);"), backend
+        )
