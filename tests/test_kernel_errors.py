@@ -59,6 +59,10 @@ BOTH_ACCEPT = {
     "circle_extrude": CIRCLE,
     "rect_extrude": RECT,
     "unnamed_extrude": UNNAMED,
+    # Moved out of KERNEL_ONLY_REJECTS once the kernel backend learned `pocket`, which is
+    # exactly the migration test_symbolic_backend_accepts_every_kernel_only_rejection exists
+    # to force.
+    "pocket": CIRCLE + "\nh = pocket(on=body.face_top, circle=[center=body.axis, r=6], depth=180);",
 }
 
 # Programs rejected ABOVE the backend (compile_program dispatch guards + ReferenceRegistry),
@@ -131,10 +135,6 @@ KERNEL_ONLY_REJECTS = {
     "replace": (
         CIRCLE + "\nreplace(target=body, with=extrude(profile=sk, length=300));",
         "FreeCAD replacement requires feature-history rebuild",
-    ),
-    "pocket": (
-        CIRCLE + "\nh = pocket(on=body.face_top, circle=[center=body.axis, r=6], depth=180);",
-        "FreeCAD backend operation not implemented: pocket",
     ),
     "fillet": (
         CIRCLE + "\ne = fillet(on=body.edge_top, radius=2);",
@@ -295,7 +295,7 @@ def test_replace_requires_feature_history_rebuild(kernel):
 @pytest.mark.parametrize(
     "case",
     [
-        "pocket",
+        # `pocket` is no longer here: the kernel backend implements it.
         "fillet",
         "chamfer_unnamed",
         "revolve",

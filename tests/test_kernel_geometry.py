@@ -369,12 +369,16 @@ def test_oblique_extrusion_is_rejected_rather_than_silently_ignored():
         build("sk = sketch(plane=XY, rect=[w=1, h=2]);\nb = extrude(profile=sk, length=3, dir=XZ);")
 
 
-def test_unresolvable_anchor_raises_instead_of_defaulting_to_origin():
-    """A role the backend cannot resolve yet must fail loudly, not quietly become origin."""
+def test_a_face_role_is_not_a_sketch_anchor():
+    """grammar.md §7 only ever anchors a profile on `.axis`.
+
+    A face centre would silently move the profile off the plane the sketch declared,
+    which is the same class of defect as ignoring `plane=` altogether.
+    """
     from dsl.compiler import CompileError
 
     base = "base = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=base, length=10);\n"
-    with pytest.raises(CompileError, match="not resolvable yet"):
+    with pytest.raises(CompileError, match="must be `origin` or `<feature>.axis`"):
         build(
             base
             + "sk = sketch(plane=XY, circle=[center=b.face_top, r=5]);\np = extrude(profile=sk, length=20);"

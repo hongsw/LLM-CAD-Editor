@@ -8,6 +8,8 @@ from typing import Any, Protocol
 
 from .ast import OpCall, Program, Quantity, Ref
 from .registry import ReferenceError, ReferenceRegistry
+from .roles import RoleError, resolve_face
+from .roles import face_normal as _face_normal
 
 
 class CompileError(Exception):
@@ -101,6 +103,9 @@ class FreeCADBackend:
         # feature name -> (point on its axis, unit direction), so `<feature>.axis`
         # can be resolved as a sketch anchor (grammar.md §5).
         self.axes: dict[str, tuple[Any, Any]] = {}
+        # Material-removal features. Kept out of `self.objects` because finish() fuses what
+        # is in there, and fusing a pocket would put back the material it removed.
+        self.voids: dict[str, Any] = {}
 
     def reset(self) -> None:
         """Drop all state, so one backend can compile successive programs independently.
@@ -116,6 +121,7 @@ class FreeCADBackend:
             if hasattr(obj, "Shape"):
                 self.doc.removeObject(obj.Name)
         self.axes.clear()
+        self.voids.clear()
 
     def close(self) -> None:
         """Release the FreeCAD document. Idempotent.
@@ -131,6 +137,7 @@ class FreeCADBackend:
             self.doc = None
         self.objects.clear()
         self.axes.clear()
+        self.voids.clear()
 
     def __enter__(self) -> FreeCADBackend:
         return self
@@ -191,7 +198,9 @@ class FreeCADBackend:
                     raise CompileError(f"axis {value} is parallel to the sketch plane; no anchor point")
                 return base - direction * (base.dot(normal) / denominator)
             raise CompileError(
-                f"sketch anchor {value} is not resolvable yet; v1 supports `origin` and `<feature>.axis`"
+                f"sketch anchor {value} must be `origin` or `<feature>.axis`; a face or edge "
+                "role has no single point on the sketch plane, and using its centre would move "
+                "the profile off the plane the sketch declared"
             )
         raise CompileError(f"expected a sketch anchor reference, got {value!r}")
 
@@ -260,7 +269,73 @@ class FreeCADBackend:
             self.objects[name] = obj
             self.axes[name] = (obj.Shape.CenterOfMass, direction)
             return obj
+        if op == "pocket":
+            return self._pocket(name, args)
         raise CompileError(f"FreeCAD backend operation not implemented: {op}")
+
+    def _target_face(self, value: Any):
+        """Resolve an `on=<feature>.<role>` argument to (owner name, face)."""
+        if not isinstance(value, Ref) or len(value.path) != 2:
+            raise CompileError(f"pocket `on` must be a <feature>.<role> reference, got {value!r}")
+        owner, role = value.path
+        obj = self.objects.get(owner)
+        if obj is None or not hasattr(obj, "Shape"):
+            raise CompileError(f"pocket target is not a built solid: {owner}")
+        if owner not in self.axes:
+            raise CompileError(f"no build direction recorded for {owner}")
+        _, direction = self.axes[owner]
+        try:
+            face = resolve_face(obj.Shape, direction, role)
+        except RoleError as exc:
+            # Re-raised as CompileError so the per-layer error contract stays unchanged.
+            raise CompileError(str(exc)) from exc
+        if isinstance(face, list):
+            raise CompileError(f"pocket `on` names {len(face)} faces; it needs exactly one")
+        return owner, face
+
+    def _pocket(self, name: str, args: dict[str, Any]) -> Any:
+        """Cut into a face of an existing solid (grammar.md §4.1).
+
+        The tool starts on the target face and travels *into* the material, so `depth` is
+        measured from that face rather than from the origin — which is what makes the pocket
+        follow its target when the target's parameters change.
+        """
+        owner, face = self._target_face(args.get("on"))
+        depth = self._positive(args.get("depth"), "pocket depth")
+        normal = _face_normal(face)
+        into = normal * -1.0
+        start = face.CenterOfMass
+
+        if "circle" in args:
+            circle = args["circle"]
+            radius = self._positive(circle.get("r"), "circle r")
+            centre = start
+            if isinstance(circle.get("center"), Ref) and circle["center"].path != ["origin"]:
+                axis_owner = circle["center"].path[0]
+                if axis_owner not in self.axes:
+                    raise CompileError(f"cannot centre a pocket on the axis of {axis_owner}")
+                base, axis_dir = self.axes[axis_owner]
+                # Slide the feature axis onto the target face.
+                offset = (start - base).dot(normal) / axis_dir.dot(normal)
+                centre = base + axis_dir * offset
+            tool = self.Part.makeCylinder(radius, depth, centre, into)
+        else:
+            raise CompileError("pocket currently supports a circle profile only")
+
+        target = self.objects[owner]
+        cut = target.Shape.cut(tool)
+        # OCCT hands a boolean result back wrapped in a Compound. One solid inside is still
+        # one solid, and downstream code checks ShapeType, so unwrap rather than propagate
+        # the packaging.
+        if cut.ShapeType == "Compound" and len(cut.Solids) == 1:
+            cut = cut.Solids[0]
+        if not cut.isValid():
+            raise CompileError(f"pocket produced an invalid solid on {owner}")
+        if cut.Volume >= target.Shape.Volume:
+            raise CompileError(f"pocket removed no material from {owner}: it misses the solid")
+        target.Shape = cut
+        self.voids[name] = tool
+        return tool
 
     def edit(self, target: str, field_name: str, value: Any) -> None:
         raise CompileError("FreeCAD parameter edit requires feature-history rebuild")
