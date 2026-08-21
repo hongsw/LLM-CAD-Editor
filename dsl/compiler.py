@@ -7,7 +7,7 @@ from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from .ast import OpCall, Program, Quantity, Ref
-from .registry import ReferenceError, ReferenceRegistry
+from .registry import LITERAL_ROOTS, ReferenceError, ReferenceRegistry, iter_refs
 from .roles import RoleError, resolve_edges, resolve_face
 from .roles import face_normal as _face_normal
 
@@ -106,19 +106,18 @@ class FreeCADBackend:
         # Material-removal features. Kept out of `self.objects` because finish() fuses what
         # is in there, and fusing a pocket would put back the material it removed.
         self.voids: dict[str, tuple[Any, str]] = {}
+        # Every constructive statement, in source order. `edit` and `replace` change a
+        # record and replay the whole list, which is what lets a parameter change flow
+        # through to everything downstream (grammar.md §4.1, §6).
+        self.history: list[dict[str, Any]] = []
         # Pattern/mirror instances, so `p1[n]` can name one (grammar.md §2, §8).
         self.instances: dict[str, list[str]] = {}
         # Features that reshape an existing body without producing geometry of their own
         # (grammar.md §5: fillet/chamfer expose no new roles). Name -> the body they altered.
         self.modifiers: dict[str, str] = {}
 
-    def reset(self) -> None:
-        """Drop all state, so one backend can compile successive programs independently.
-
-        Without this, `self.objects` outlives a `compile_program` call while the
-        registry does not, so a later program could return an earlier program's
-        solid and leave superseded objects orphaned in the document.
-        """
+    def _clear_geometry(self) -> None:
+        """Drop every built shape, keeping the history that says how to build them again."""
         if self.doc is None:
             raise CompileError("this FreeCADBackend has been closed")
         for name in list(self.objects):
@@ -129,6 +128,16 @@ class FreeCADBackend:
         self.voids.clear()
         self.modifiers.clear()
         self.instances.clear()
+
+    def reset(self) -> None:
+        """Drop all state, so one backend can compile successive programs independently.
+
+        Without this, `self.objects` outlives a `compile_program` call while the
+        registry does not, so a later program could return an earlier program's
+        solid and leave superseded objects orphaned in the document.
+        """
+        self._clear_geometry()
+        self.history.clear()
 
     def close(self) -> None:
         """Release the FreeCAD document. Idempotent.
@@ -147,6 +156,7 @@ class FreeCADBackend:
         self.voids.clear()
         self.modifiers.clear()
         self.instances.clear()
+        self.history.clear()
 
     def __enter__(self) -> FreeCADBackend:
         return self
@@ -234,6 +244,12 @@ class FreeCADBackend:
         return candidate
 
     def feature(self, name: str, op: str, args: dict[str, Any]) -> Any:
+        record = {"name": name, "op": op, "args": deepcopy(args)}
+        self.history.append(record)
+        return self._build(record)
+
+    def _build(self, record: dict[str, Any]) -> Any:
+        name, op, args = record["name"], record["op"], record["args"]
         if op == "sketch":
             self.objects[name] = deepcopy(args)
             return self.objects[name]
@@ -503,11 +519,56 @@ class FreeCADBackend:
         self.voids[name] = (tool, owner)
         return tool
 
+    def _record(self, target: str, op: str) -> dict[str, Any]:
+        for record in self.history:
+            if record["name"] == target:
+                return record
+        raise CompileError(f"{op} target does not exist: {target}")
+
+    def _rebuild(self) -> None:
+        """Replay the whole history onto a clean document.
+
+        Replaying rather than patching is what makes a parameter change propagate: every
+        downstream statement re-resolves its references against the rebuilt geometry, so a
+        hole cut into `b.face_top` moves when `b` gets longer instead of being left behind.
+        """
+        history = self.history
+        self._clear_geometry()
+        for record in history:
+            self._build(record)
+
     def edit(self, target: str, field_name: str, value: Any) -> None:
-        raise CompileError("FreeCAD parameter edit requires feature-history rebuild")
+        """Change one argument and rebuild (grammar.md §4.1: op type unchanged, no re-binding)."""
+        record = self._record(target, "edit")
+        if field_name not in record["args"]:
+            raise CompileError(
+                f"{target} is a {record['op']} and has no {field_name} to edit; "
+                f"it takes {', '.join(sorted(record['args']))}"
+            )
+        record["args"][field_name] = deepcopy(value)
+        self._rebuild()
 
     def replace(self, target: str, op: str, args: dict[str, Any]) -> Any:
-        raise CompileError("FreeCAD replacement requires feature-history rebuild")
+        """Swap the operation behind a name and rebuild (grammar.md §6)."""
+        record = self._record(target, "replace")
+        # The history is replayed in source order (grammar.md §3), so the replacement can
+        # only name features that already exist at the target's position. The registry
+        # accepts a later feature because it exists by the time the replace statement runs,
+        # but replaying would reach the target before that feature had been built.
+        position = self.history.index(record)
+        earlier = {r["name"] for r in self.history[:position]}
+        for ref in iter_refs(args):
+            root = ref.path[0]
+            if root in LITERAL_ROOTS or root in earlier:
+                continue
+            raise CompileError(
+                f"replace cannot use {root}: it is declared after {target}, and the history "
+                "is replayed in source order"
+            )
+        record["op"] = op
+        record["args"] = deepcopy(args)
+        self._rebuild()
+        return self.objects.get(target)
 
     def finish(self) -> Any:
         """Return the whole model, fusing every solid the program built.

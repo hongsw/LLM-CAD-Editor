@@ -65,6 +65,8 @@ BOTH_ACCEPT = {
     "pocket": CIRCLE + "\nh = pocket(on=body.face_top, circle=[center=body.axis, r=6], depth=180);",
     "fillet": CIRCLE + "\ne = fillet(on=body.edge_top, radius=2);",
     "chamfer_unnamed": CIRCLE + "\nchamfer(on=body.edge_top, dist=1.5);",
+    "edit": CIRCLE + "\nedit(target=body, set=length, value=250);",
+    "replace": CIRCLE + "\nreplace(target=body, with=extrude(profile=sk, length=300));",
 }
 
 # Programs rejected ABOVE the backend (compile_program dispatch guards + ReferenceRegistry),
@@ -130,13 +132,9 @@ BACKEND_INDEPENDENT_REJECTS = {
 # Programs only the KERNEL backend rejects. SymbolicBackend accepts all of them, so it is NOT a
 # faithful proxy here -- see test_symbolic_backend_accepts_every_kernel_only_rejection.
 KERNEL_ONLY_REJECTS = {
-    "edit": (
-        CIRCLE + "\nedit(target=body, set=length, value=250);",
-        "FreeCAD parameter edit requires feature-history rebuild",
-    ),
-    "replace": (
-        CIRCLE + "\nreplace(target=body, with=extrude(profile=sk, length=300));",
-        "FreeCAD replacement requires feature-history rebuild",
+    "edit_a_field_the_op_does_not_have": (
+        CIRCLE + "\nedit(target=body, set=depth, value=5);",
+        "body is a extrude and has no depth to edit",
     ),
     "revolve": (
         "sk = sketch(plane=XY, circle=[center=origin, r=20]);\n"
@@ -265,20 +263,14 @@ def _expect_compile_error(kernel, source: str, message: str) -> CompileError:
 # --------------------------------------------------------------------------------------
 
 
-def test_edit_requires_feature_history_rebuild(kernel):
-    _expect_compile_error(
+def test_editing_a_field_the_operation_does_not_have_is_rejected(kernel):
+    """Setting `depth` on an extrude would otherwise add a key nothing reads — a silent no-op."""
+    error = _expect_compile_error(
         kernel,
-        CIRCLE + "\nedit(target=body, set=length, value=250);",
-        "FreeCAD parameter edit requires feature-history rebuild",
+        CIRCLE + "\nedit(target=body, set=depth, value=5);",
+        "body is a extrude and has no depth to edit",
     )
-
-
-def test_replace_requires_feature_history_rebuild(kernel):
-    _expect_compile_error(
-        kernel,
-        CIRCLE + "\nreplace(target=body, with=extrude(profile=sk, length=300));",
-        "FreeCAD replacement requires feature-history rebuild",
-    )
+    assert "it takes" in str(error), "the message should name the fields that do exist"
 
 
 # --------------------------------------------------------------------------------------
