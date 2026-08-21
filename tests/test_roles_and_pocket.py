@@ -461,3 +461,81 @@ def test_the_spec_worked_example_is_geometrically_degenerate():
             "h1 = pocket(on=body.face_top, circle=[center=body.axis, r=6], depth=180);\n"
             "p1 = pattern(feature=h1, type=circular, count=4, angle=90, axis=body.axis);"
         )
+
+
+# --- the two rules that make a role a description rather than a guess ---------------
+
+
+def test_face_top_is_the_furthest_candidate_when_several_face_the_same_way():
+    """A bored body has two upward-facing planar faces: the top, and the pocket floor.
+
+    Both satisfy "normal points along the build direction", so the rule has to be the
+    *furthest* one. Picking the nearest would silently return the floor of the hole.
+    """
+    backend = built(PLATE + "\nh1 = pocket(on=b.face_top, circle=[center=b.axis, r=20], depth=8);")
+    shape, direction = _shape_and_direction(backend)
+
+    upward = [
+        f
+        for f in shape.Faces
+        if type(f.Surface).__name__ == "Plane" and f.normalAt(0.5, 0.5).dot(direction) > 0.999
+    ]
+    assert len(upward) == 2, "expected the top face and the pocket floor"
+
+    top = resolve_face(shape, direction, "face_top")
+    assert top.CenterOfMass.z == pytest.approx(20.0)
+    assert top.CenterOfMass.z == pytest.approx(max(f.CenterOfMass.z for f in upward))
+    # The floor sits 8 mm down and must not be what the role returns.
+    assert min(f.CenterOfMass.z for f in upward) == pytest.approx(12.0)
+
+
+def test_two_faces_equally_far_along_the_direction_are_ambiguous():
+    """Ambiguity raises rather than picking, or a role is a coin flip dressed as a name.
+
+    Two separate bodies with coplanar tops give the fused model two equally-far upward
+    faces; no single face answers "the top one".
+    """
+    import Part
+
+    left = Part.makeBox(10, 10, 10)
+    right = Part.makeBox(10, 10, 10, FreeCAD.Vector(30, 0, 0))
+    pair = left.fuse(right)
+    up = FreeCAD.Vector(0, 0, 1)
+
+    with pytest.raises(RoleError, match="face_top is ambiguous: 2 coplanar faces"):
+        resolve_face(pair, up, "face_top")
+
+
+def test_a_face_only_counts_as_facing_the_direction_if_it_really_does():
+    """A sloped face is not the top face, however far along it reaches.
+
+    Tilting a box means no face is square to +Z any more, so `face_top` has no answer —
+    which is the correct one. A tolerance loose enough to admit a 45-degree face would
+    return one anyway.
+    """
+    import Part
+
+    tilted = Part.makeBox(10, 10, 10)
+    tilted.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, 0), 45)
+    up = FreeCAD.Vector(0, 0, 1)
+
+    with pytest.raises(RoleError, match="face_top does not exist"):
+        resolve_face(tilted, up, "face_top")
+
+    # Square it back up and the same call succeeds, so the rejection was about alignment.
+    tilted.rotate(FreeCAD.Vector(0, 0, 0), FreeCAD.Vector(1, 0, 0), -45)
+    assert resolve_face(tilted, up, "face_top").Area == pytest.approx(100.0)
+
+
+def test_a_patterned_pocket_that_steps_off_the_body_is_rejected():
+    """The instance is not coincident, it simply misses — a distinct failure from the source's.
+
+    Without this the copy cuts nothing and the pattern reports success while producing
+    fewer holes than the program asked for.
+    """
+    with pytest.raises(CompileError, match="pattern instance 1 of h1 removed no material"):
+        built(
+            "plate = sketch(plane=XY, rect=[w=30, h=30]);\nb = extrude(profile=plate, length=10);\n"
+            "h1 = pocket(on=b.face_top, circle=[center=b.axis, r=4], depth=5);\n"
+            "p1 = pattern(feature=h1, type=linear, count=2, spacing=200, dir=YZ);"
+        )
