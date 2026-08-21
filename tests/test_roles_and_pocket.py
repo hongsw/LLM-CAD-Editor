@@ -539,3 +539,111 @@ def test_a_patterned_pocket_that_steps_off_the_body_is_rejected():
             "h1 = pocket(on=b.face_top, circle=[center=b.axis, r=4], depth=5);\n"
             "p1 = pattern(feature=h1, type=linear, count=2, spacing=200, dir=YZ);"
         )
+
+
+# --- revolve and groove -----------------------------------------------------------
+
+DISC = "sk = sketch(plane=XZ, rect=[w=30, h=10]);\nd = revolve(profile=sk, axis=XY, angle=360);"
+
+
+def test_a_full_revolve_sweeps_the_profile_all_the_way_round():
+    """An XZ rect turned about Z is a disc of outer radius w and height h."""
+    shape = built(DISC).objects["d"].Shape
+    assert shape.isValid()
+    assert shape.Volume == pytest.approx(math.pi * 30**2 * 10)
+    # Two flat ends and one cylindrical wall.
+    assert len(shape.Faces) == 3
+
+
+@pytest.mark.parametrize("angle", [90, 180, 270])
+def test_a_partial_revolve_sweeps_exactly_that_fraction(angle):
+    shape = built(DISC.replace("angle=360", f"angle={angle}")).objects["d"].Shape
+    assert shape.Volume == pytest.approx(math.pi * 30**2 * 10 * angle / 360)
+
+
+def test_the_revolve_axis_must_lie_in_the_sketch_plane():
+    """OCCT does not complain here — it returns a "valid" solid of volume 0.
+
+    Turning a profile about its own plane normal sweeps it through itself. Since the
+    kernel accepts that silently, the check has to be ours.
+    """
+    with pytest.raises(CompileError, match="axis must lie in the sketch plane"):
+        built("sk = sketch(plane=XZ, rect=[w=30, h=10]);\nd = revolve(profile=sk, axis=XZ, angle=360);")
+
+
+def test_a_revolve_beyond_a_full_turn_is_rejected():
+    with pytest.raises(CompileError, match="angle must be at most 360"):
+        built(DISC.replace("angle=360", "angle=400"))
+
+
+def test_a_revolve_exposes_the_roles_the_spec_gives_it():
+    """grammar.md §5 lists face_top, face_bottom, wall and the edges for `revolve`.
+
+    Its build direction is the revolve axis, which is what makes "top" mean anything.
+    """
+    backend = built(DISC)
+    shape, direction = _shape_and_direction(backend, "d")
+
+    top = resolve_face(shape, direction, "face_top")
+    bottom = resolve_face(shape, direction, "face_bottom")
+    assert top.Area == pytest.approx(math.pi * 30**2)
+    assert top.CenterOfMass.z == pytest.approx(10.0)
+    assert bottom.CenterOfMass.z == pytest.approx(0.0)
+    assert len(resolve_face(shape, direction, "wall")) == 1
+    assert len(resolve_edges(shape, direction, "edge_top")) == 1
+
+
+def test_a_revolve_can_be_pocketed_and_filleted_like_any_other_body():
+    shape = (
+        built(
+            "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+            "h = pocket(on=d.face_top, circle=[center=d.axis, r=8], depth=8);\n"
+            "e = fillet(on=d.edge_top, radius=2);"
+        )
+        .objects["d"]
+        .Shape
+    )
+    assert shape.isValid()
+    assert shape.Volume < math.pi * 40**2 * 20
+
+
+def test_groove_cuts_a_revolved_ring_out_of_a_body():
+    disc = "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+    shape = (
+        built(
+            disc
+            + "g = sketch(plane=XZ, rect=[w=30, h=5]);\ngr = groove(on=d.face_top, profile=g, axis=XY, angle=360);"
+        )
+        .objects["d"]
+        .Shape
+    )
+    assert shape.isValid()
+    assert shape.Volume == pytest.approx(math.pi * 40**2 * 20 - math.pi * 30**2 * 5)
+
+
+def test_a_groove_is_recorded_as_a_void_so_finish_does_not_restore_it():
+    disc = "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+    source = (
+        disc
+        + "g = sketch(plane=XZ, rect=[w=30, h=5]);\ngr = groove(on=d.face_top, profile=g, axis=XY, angle=360);"
+    )
+    backend = FreeCADBackend()
+    model = compile_program(parse(source), backend)
+    assert "gr" in backend.voids
+    assert model.Volume == pytest.approx(math.pi * 40**2 * 20 - math.pi * 30**2 * 5)
+
+
+def test_a_groove_that_misses_the_body_is_rejected():
+    """`_groove` carries its own no-material guard, so it needs its own test.
+
+    Placing the tool clear of the disc takes a throwaway body whose axis supplies the
+    radius, because a profile can only be anchored on `origin` or `<feature>.axis`. The
+    contortion is the point of #28.
+    """
+    with pytest.raises(CompileError, match="groove removed no material"):
+        built(
+            "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+            "mk = sketch(plane=XZ, rect=[w=200, h=10]);\nmark = extrude(profile=mk, length=1);\n"
+            "g = sketch(plane=XZ, circle=[center=mark.axis, r=5]);\n"
+            "gr = groove(on=d.face_top, profile=g, axis=XY, angle=360);"
+        )

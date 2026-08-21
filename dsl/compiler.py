@@ -300,6 +300,14 @@ class FreeCADBackend:
             return self._round_edges(name, op, args)
         if op in {"pattern", "mirror"}:
             return self._replicate(name, op, args)
+        if op == "revolve":
+            return self._revolve(name, args)
+        if op == "groove":
+            return self._groove(name, args)
+        if op == "constraint":
+            # grammar.md §4.2: a declaration "read by the verify layer", not geometry. It is
+            # recorded in the history like any other statement and builds nothing.
+            return None
         raise CompileError(f"FreeCAD backend operation not implemented: {op}")
 
     def _target_face(self, value: Any):
@@ -426,6 +434,117 @@ class FreeCADBackend:
 
         self.instances[name] = members
         return members
+
+    def _profile_face(self, sketch: dict[str, Any], op: str) -> tuple[Any, Any]:
+        """Build the planar face a sketch describes, and return it with its plane normal.
+
+        Anchored the same way `extrude` anchors: a rect by its corner at the plane origin,
+        a circle by its centre, so a profile means the same thing whichever op consumes it.
+        """
+        Vector = self.FreeCAD.Vector
+        rotation = self._plane_frame(sketch.get("plane"))
+        normal = rotation.multVec(Vector(0, 0, 1))
+
+        if "circle" in sketch:
+            circle = sketch["circle"]
+            centre = self._resolve_anchor(circle.get("center"), normal)
+            radius = self._positive(circle.get("r"), "circle r")
+            wire = self.Part.Wire(self.Part.makeCircle(radius, centre, normal))
+        elif "rect" in sketch:
+            rect = sketch["rect"]
+            corner = self._resolve_anchor(rect.get("center"), normal)
+            width = self._positive(rect.get("w"), "rect w")
+            height = self._positive(rect.get("h"), "rect h")
+            local = [Vector(0, 0, 0), Vector(width, 0, 0), Vector(width, height, 0), Vector(0, height, 0)]
+            points = [corner + rotation.multVec(point) for point in local]
+            wire = self.Part.makePolygon([*points, points[0]])
+        else:
+            raise CompileError(f"{op} currently supports circle/rect profiles only")
+        return self.Part.Face(wire), normal
+
+    def _revolution_axis(self, value: Any, normal: Any, op: str) -> tuple[Any, Any]:
+        """Resolve `axis=` to (point, direction), and insist it lies in the sketch plane.
+
+        An axis along the plane normal sweeps the profile through itself: OCCT returns a
+        "valid" solid of volume 0 rather than complaining, so the check has to be here.
+        """
+        Vector = self.FreeCAD.Vector
+        if not isinstance(value, Ref) or not value.path:
+            raise CompileError(f"{op} `axis` must name an axis, got {value!r}")
+
+        if len(value.path) == 1 and value.path[0] in _PLANE_AXES:
+            local_x, local_y = _PLANE_AXES[value.path[0]]
+            base, direction = Vector(0, 0, 0), Vector(*local_x).cross(Vector(*local_y))
+        elif len(value.path) == 2 and value.path[1] == "axis":
+            if value.path[0] not in self.axes:
+                raise CompileError(f"no axis recorded for {value.path[0]}")
+            base, direction = self.axes[value.path[0]]
+        else:
+            raise CompileError(f"{op} `axis` must be a plane name or <feature>.axis, got {value!r}")
+
+        if abs(direction.dot(normal)) > 1e-9:
+            raise CompileError(
+                f"{op} axis must lie in the sketch plane; this one is not perpendicular to the "
+                "plane normal, so the profile would sweep through itself"
+            )
+        return base, direction
+
+    def _revolution(self, sketch: dict[str, Any], args: dict[str, Any], op: str) -> Any:
+        face, normal = self._profile_face(sketch, op)
+        base, direction = self._revolution_axis(args.get("axis"), normal, op)
+        angle = self._positive(args.get("angle"), f"{op} angle")
+        if angle > 360:
+            raise CompileError(f"{op} angle must be at most 360, got {angle:g}")
+        try:
+            solid = face.revolve(base, direction, angle)
+        except Exception as exc:
+            # OCCT reports this as StdFail_NotDone, which says nothing. A profile straddling
+            # the axis sweeps through itself, and is by far the usual cause.
+            raise CompileError(
+                f"{op} could not be built; the profile probably crosses the axis instead of "
+                "sitting to one side of it"
+            ) from exc
+        # A backstop rather than a reachable path: OCCT raises above for every degenerate
+        # case reachable from DSL text today. Kept so a future kernel that returns garbage
+        # instead of raising cannot slip an empty solid through.
+        if not solid.isValid() or solid.Volume <= 0:
+            raise CompileError(f"{op} produced no solid")
+        return solid, direction
+
+    def _revolve(self, name: str, args: dict[str, Any]) -> Any:
+        """Sweep a profile about an axis (grammar.md §4.1)."""
+        profile = args.get("profile")
+        sketch = self.objects.get(str(profile)) if isinstance(profile, Ref) else None
+        if not isinstance(sketch, dict):
+            raise CompileError(f"revolve profile is not a compiled sketch: {profile}")
+        solid, direction = self._revolution(sketch, args, "revolve")
+        obj = self.doc.addObject("PartDesign::Feature", name)
+        obj.Shape = solid
+        self.objects[name] = obj
+        # A revolve's ends face along its axis, so that is its build direction for §5 roles.
+        self.axes[name] = (solid.CenterOfMass, direction)
+        return obj
+
+    def _groove(self, name: str, args: dict[str, Any]) -> Any:
+        """A revolved cut into an existing body (grammar.md §4.1)."""
+        owner, _ = self._target_face(args.get("on"))
+        profile = args.get("profile")
+        sketch = self.objects.get(str(profile)) if isinstance(profile, Ref) else None
+        if not isinstance(sketch, dict):
+            raise CompileError(f"groove profile is not a compiled sketch: {profile}")
+        tool, _ = self._revolution(sketch, args, "groove")
+
+        target = self.objects[owner]
+        cut = target.Shape.cut(tool)
+        if cut.ShapeType == "Compound" and len(cut.Solids) == 1:
+            cut = cut.Solids[0]
+        if not cut.isValid():
+            raise CompileError(f"groove produced an invalid solid on {owner}")
+        if cut.Volume >= target.Shape.Volume:
+            raise CompileError(f"groove removed no material from {owner}: it misses the solid")
+        target.Shape = cut
+        self.voids[name] = (tool, owner)
+        return tool
 
     def _target_edges(self, value: Any, op: str):
         """Resolve an `on=<feature>.<edge_role>` argument to (owner name, edges)."""

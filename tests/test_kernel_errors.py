@@ -65,8 +65,20 @@ BOTH_ACCEPT = {
     "pocket": CIRCLE + "\nh = pocket(on=body.face_top, circle=[center=body.axis, r=6], depth=180);",
     "fillet": CIRCLE + "\ne = fillet(on=body.edge_top, radius=2);",
     "chamfer_unnamed": CIRCLE + "\nchamfer(on=body.edge_top, dist=1.5);",
+    # grammar.md §4.2 calls `constraint` a declaration read by the verify layer, so the
+    # compiler accepts it and builds nothing.
+    "constraint": (
+        "sk = sketch(plane=XY, circle=[center=origin, r=2]);\nb = extrude(profile=sk, length=9);\n"
+        "constraint(type=dim, on=b.face_top, value=9);"
+    ),
     "edit": CIRCLE + "\nedit(target=body, set=length, value=250);",
     "replace": CIRCLE + "\nreplace(target=body, with=extrude(profile=sk, length=300));",
+    "revolve": "sk = sketch(plane=XZ, rect=[w=30, h=10]);\nd = revolve(profile=sk, axis=XY, angle=360);",
+    "groove": (
+        "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+        "g = sketch(plane=XZ, rect=[w=30, h=5]);\n"
+        "gr = groove(on=d.face_top, profile=g, axis=XY, angle=360);"
+    ),
 }
 
 # Programs rejected ABOVE the backend (compile_program dispatch guards + ReferenceRegistry),
@@ -136,16 +148,16 @@ KERNEL_ONLY_REJECTS = {
         CIRCLE + "\nedit(target=body, set=depth, value=5);",
         "body is a extrude and has no depth to edit",
     ),
-    "revolve": (
+    "revolve_axis_is_not_an_axis": (
         "sk = sketch(plane=XY, circle=[center=origin, r=20]);\n"
         "body = revolve(profile=sk, axis=origin, angle=90);",
-        "FreeCAD backend operation not implemented: revolve",
+        "revolve `axis` must be a plane name or <feature>.axis",
     ),
-    "groove": (
+    "groove_axis_along_the_plane_normal": (
         "sk = sketch(plane=XY, circle=[center=origin, r=2]);\n"
         "b = extrude(profile=sk, length=9);\n"
         "g = groove(on=b.face_top, profile=sk, axis=b.axis);",
-        "FreeCAD backend operation not implemented: groove",
+        "groove axis must lie in the sketch plane",
     ),
     "pattern_without_axis": (
         "sk = sketch(plane=XY, circle=[center=origin, r=2]);\n"
@@ -158,12 +170,6 @@ KERNEL_ONLY_REJECTS = {
         "b = extrude(profile=sk, length=9);\n"
         "m = mirror(feature=b, plane=YZ);",
         "produces an instance on top of the original",
-    ),
-    "constraint": (
-        "sk = sketch(plane=XY, circle=[center=origin, r=2]);\n"
-        "b = extrude(profile=sk, length=9);\n"
-        "constraint(type=dim, on=b.axis, value=5);",
-        "FreeCAD backend operation not implemented: constraint",
     ),
     "polygon_sketch": (
         "sk = sketch(plane=XY, polygon=[[0,0],[1,0],[1,1]]);\nbody = extrude(profile=sk, length=5);",
@@ -278,27 +284,31 @@ def test_editing_a_field_the_operation_does_not_have_is_rejected(kernel):
 # --------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(
-    "case",
-    [
-        # pocket, fillet and chamfer are no longer here: the kernel backend implements them.
-        "revolve",
-        "groove",
-        "constraint",
-    ],
-)
-def test_unimplemented_op_rejected(kernel, case):
-    source, message = KERNEL_ONLY_REJECTS[case]
-    _expect_compile_error(kernel, source, message)
+def test_every_operation_the_grammar_defines_now_builds(kernel):
+    """This file used to carry a list of ops the kernel backend could not build.
+
+    grammar.md §4 defines sketch, extrude, revolve, fillet, chamfer, pocket, groove, edit,
+    replace, pattern, mirror and constraint. All of them now reach the kernel, so the list
+    is empty and the assertion is that it stays that way: an op that regressed to
+    "not implemented" would show up here rather than only in whichever test used it.
+    """
+    unimplemented = [
+        case for case, (_, message) in KERNEL_ONLY_REJECTS.items() if "not implemented" in message
+    ]
+    assert unimplemented == []
 
 
-def test_unimplemented_op_message_names_the_op_not_the_auto_name(kernel):
-    """An unnamed statement gets an internal key; the message must still cite the op."""
+def test_an_unnamed_statements_error_does_not_leak_its_internal_key(kernel):
+    """An unnamed statement is keyed internally; its errors must talk about the program.
+
+    Every operation grammar.md §4 defines now builds, so this probes a failing unnamed
+    statement rather than an unimplemented one.
+    """
     error = _expect_compile_error(
         kernel,
         "sk = sketch(plane=XY, circle=[center=origin, r=2]);\nb = extrude(profile=sk, length=9);\n"
-        "groove(on=b.face_top, profile=sk, axis=b.axis);",
-        "FreeCAD backend operation not implemented: groove",
+        "chamfer(on=b.edge_top, dist=99);",
+        "chamfer of 99 on b could not be built",
     )
     assert "anonymous" not in str(error)
     assert "__op_" not in str(error)
