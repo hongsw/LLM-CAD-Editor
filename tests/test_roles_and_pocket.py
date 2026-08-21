@@ -327,3 +327,137 @@ def test_a_blend_too_large_for_the_geometry_says_so():
 def test_malformed_blends_are_rejected(source, message):
     with pytest.raises(CompileError, match=message):
         built(source)
+
+
+# --- pattern and mirror -----------------------------------------------------------
+
+BOX = "sk = sketch(plane=XY, rect=[w=10, h=6]);\nb = extrude(profile=sk, length=4);"
+BOX_VOLUME = 10 * 6 * 4
+
+
+def test_a_linear_pattern_repeats_the_body_along_the_given_axis():
+    model = compile_program(
+        parse(BOX + "\np1 = pattern(feature=b, type=linear, count=4, spacing=20, dir=YZ);"),
+        FreeCADBackend(),
+    )
+    assert model.Volume == pytest.approx(4 * BOX_VOLUME)
+    assert len(model.Solids) == 4
+    # Four boxes 10 wide, stepped 20 apart from the origin.
+    assert (model.BoundBox.XMin, model.BoundBox.XMax) == pytest.approx((0.0, 70.0))
+
+
+def test_mirroring_reflects_across_the_named_plane():
+    model = compile_program(parse(BOX + "\nm1 = mirror(feature=b, plane=YZ);"), FreeCADBackend())
+    assert model.Volume == pytest.approx(2 * BOX_VOLUME)
+    assert (model.BoundBox.XMin, model.BoundBox.XMax) == pytest.approx((-10.0, 10.0))
+    # The other axis is untouched.
+    assert (model.BoundBox.YMin, model.BoundBox.YMax) == pytest.approx((0.0, 6.0))
+
+
+def test_instance_zero_is_the_source_itself():
+    """grammar.md §8: `pat1[*]` expands to `pat1[0]` .. `pat1[count-1]`."""
+    backend = built(BOX + "\np1 = pattern(feature=b, type=linear, count=3, spacing=20, dir=YZ);")
+    assert backend.instances["p1"][0] == "b"
+    assert len(backend.instances["p1"]) == 3
+
+
+def test_an_instance_can_be_named_as_a_whole_feature():
+    """`p1[2]` is a legal reference; `p1[2].role` is not, per the registry's own guard."""
+    model = compile_program(
+        parse(
+            BOX + "\np1 = pattern(feature=b, type=linear, count=3, spacing=20, dir=YZ);"
+            "\nm1 = mirror(feature=p1[2], plane=XZ);"
+        ),
+        FreeCADBackend(),
+    )
+    assert model.Volume == pytest.approx(4 * BOX_VOLUME)
+
+
+def test_a_circular_pattern_of_a_pocket_bores_more_holes():
+    backend = built(
+        "plate = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=plate, length=20);\n"
+        "sk2 = sketch(plane=XY, circle=[center=origin, r=5]);\nmark = extrude(profile=sk2, length=1);\n"
+        "h1 = pocket(on=b.face_top, circle=[center=mark.axis, r=5], depth=10);\n"
+        "p1 = pattern(feature=h1, type=circular, count=4, angle=90, axis=b.axis);"
+    )
+    # One pocket plus three patterned copies, all recorded as voids on the same body.
+    assert len(backend.instances["p1"]) == 4
+    assert all(owner == "b" for _, owner in backend.voids.values())
+    assert backend.objects["b"].Shape.isValid()
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        (BOX + "\np1 = pattern(feature=b, type=linear, count=3, spacing=20);", "needs `dir`"),
+        (BOX + "\np1 = pattern(feature=b, type=circular, count=4, angle=90);", "needs `axis`"),
+        (BOX + "\np1 = pattern(feature=b, type=linear, count=1, spacing=5, dir=YZ);", "at least 2"),
+    ],
+)
+def test_malformed_replications_are_rejected_by_the_backend(source, message):
+    with pytest.raises(CompileError, match=message):
+        built(source)
+
+
+def test_an_unknown_pattern_type_is_caught_by_the_parser():
+    """`type` is a closed set, and the parser already enforces it — the earliest possible layer."""
+    from dsl.parser import ParseError
+
+    with pytest.raises(ParseError, match="type must be one of"):
+        built(BOX + "\np1 = pattern(feature=b, type=helical, count=3, spacing=5, dir=YZ);")
+
+
+@pytest.mark.parametrize(
+    "source",
+    [
+        BOX + "\nm1 = mirror(feature=b, plane=diagonal);",
+        BOX + "\nm1 = mirror(feature=p9[0], plane=XZ);",
+    ],
+    ids=["unknown mirror plane", "unknown source feature"],
+)
+def test_unknown_references_are_caught_above_the_backend(source):
+    """`diagonal` and `p9` are bare identifiers, so they read as feature references.
+
+    Neither is in LITERAL_ROOTS, so the registry rejects them before any backend runs and
+    keeps its own error class. The backend's guards for these are therefore unreachable from
+    DSL text and stand only for programmatic callers.
+    """
+    from dsl.registry import ReferenceError
+
+    with pytest.raises(ReferenceError):
+        built(source)
+
+
+def test_an_instance_index_past_the_end_is_rejected():
+    with pytest.raises(CompileError, match=r"p1\[9\] is out of range; p1 has 3 instances"):
+        built(
+            BOX + "\np1 = pattern(feature=b, type=linear, count=3, spacing=20, dir=YZ);"
+            "\nm1 = mirror(feature=p1[9], plane=XZ);"
+        )
+
+
+def test_a_replication_that_lands_on_the_original_is_rejected():
+    """A cylinder on the axis, mirrored across a plane containing that axis, is itself.
+
+    Silently producing a coincident copy would inflate every volume and IoU measurement
+    while looking like a successful edit.
+    """
+    with pytest.raises(CompileError, match="produces an instance on top of the original"):
+        built(
+            "sk = sketch(plane=XY, circle=[center=origin, r=2]);\nb = extrude(profile=sk, length=9);\n"
+            "m1 = mirror(feature=b, plane=YZ);"
+        )
+
+
+def test_the_spec_worked_example_is_geometrically_degenerate():
+    """grammar.md §7 patterns a hole about the very axis the hole is centred on.
+
+    Four copies at 90 degrees all land in the same place. The spec's own example does not
+    describe a buildable model, which is worth knowing before it is used as a benchmark.
+    """
+    with pytest.raises(CompileError, match="produces an instance on top of the original"):
+        built(
+            "sk1 = sketch(plane=XY, circle=[center=origin, r=20]);\nbody = extrude(profile=sk1, length=200);\n"
+            "h1 = pocket(on=body.face_top, circle=[center=body.axis, r=6], depth=180);\n"
+            "p1 = pattern(feature=h1, type=circular, count=4, angle=90, axis=body.axis);"
+        )

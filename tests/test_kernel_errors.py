@@ -149,17 +149,17 @@ KERNEL_ONLY_REJECTS = {
         "g = groove(on=b.face_top, profile=sk, axis=b.axis);",
         "FreeCAD backend operation not implemented: groove",
     ),
-    "pattern": (
+    "pattern_without_axis": (
         "sk = sketch(plane=XY, circle=[center=origin, r=2]);\n"
         "b = extrude(profile=sk, length=9);\n"
         "p = pattern(feature=b, type=circular, count=4, angle=90);",
-        "FreeCAD backend operation not implemented: pattern",
+        "a circular pattern needs `axis`",
     ),
-    "mirror": (
+    "mirror_onto_itself": (
         "sk = sketch(plane=XY, circle=[center=origin, r=2]);\n"
         "b = extrude(profile=sk, length=9);\n"
-        "m = mirror(feature=b, plane=XY);",
-        "FreeCAD backend operation not implemented: mirror",
+        "m = mirror(feature=b, plane=YZ);",
+        "produces an instance on top of the original",
     ),
     "constraint": (
         "sk = sketch(plane=XY, circle=[center=origin, r=2]);\n"
@@ -292,8 +292,6 @@ def test_replace_requires_feature_history_rebuild(kernel):
         # pocket, fillet and chamfer are no longer here: the kernel backend implements them.
         "revolve",
         "groove",
-        "pattern",
-        "mirror",
         "constraint",
     ],
 )
@@ -307,8 +305,8 @@ def test_unimplemented_op_message_names_the_op_not_the_auto_name(kernel):
     error = _expect_compile_error(
         kernel,
         "sk = sketch(plane=XY, circle=[center=origin, r=2]);\nb = extrude(profile=sk, length=9);\n"
-        "mirror(feature=b, plane=XY);",
-        "FreeCAD backend operation not implemented: mirror",
+        "groove(on=b.face_top, profile=sk, axis=b.axis);",
+        "FreeCAD backend operation not implemented: groove",
     )
     assert "anonymous" not in str(error)
     assert "__op_" not in str(error)

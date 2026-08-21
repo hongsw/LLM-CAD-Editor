@@ -105,7 +105,9 @@ class FreeCADBackend:
         self.axes: dict[str, tuple[Any, Any]] = {}
         # Material-removal features. Kept out of `self.objects` because finish() fuses what
         # is in there, and fusing a pocket would put back the material it removed.
-        self.voids: dict[str, Any] = {}
+        self.voids: dict[str, tuple[Any, str]] = {}
+        # Pattern/mirror instances, so `p1[n]` can name one (grammar.md §2, §8).
+        self.instances: dict[str, list[str]] = {}
         # Features that reshape an existing body without producing geometry of their own
         # (grammar.md §5: fillet/chamfer expose no new roles). Name -> the body they altered.
         self.modifiers: dict[str, str] = {}
@@ -126,6 +128,7 @@ class FreeCADBackend:
         self.axes.clear()
         self.voids.clear()
         self.modifiers.clear()
+        self.instances.clear()
 
     def close(self) -> None:
         """Release the FreeCAD document. Idempotent.
@@ -143,6 +146,7 @@ class FreeCADBackend:
         self.axes.clear()
         self.voids.clear()
         self.modifiers.clear()
+        self.instances.clear()
 
     def __enter__(self) -> FreeCADBackend:
         return self
@@ -278,6 +282,8 @@ class FreeCADBackend:
             return self._pocket(name, args)
         if op in {"fillet", "chamfer"}:
             return self._round_edges(name, op, args)
+        if op in {"pattern", "mirror"}:
+            return self._replicate(name, op, args)
         raise CompileError(f"FreeCAD backend operation not implemented: {op}")
 
     def _target_face(self, value: Any):
@@ -299,6 +305,111 @@ class FreeCADBackend:
         if isinstance(face, list):
             raise CompileError(f"pocket `on` names {len(face)} faces; it needs exactly one")
         return owner, face
+
+    def _source_feature(self, value: Any, op: str) -> tuple[str, Any, str | None]:
+        """Resolve a `feature=` argument to (key, shape, owner-if-a-void)."""
+        if not isinstance(value, Ref) or len(value.path) != 1:
+            raise CompileError(f"{op} `feature` must name a whole feature, got {value!r}")
+        key = value.path[0]
+        if value.index is not None:
+            members = self.instances.get(key)
+            if members is None:
+                raise CompileError(f"{key} is not a pattern, so {key}[{value.index}] names nothing")
+            if not 0 <= value.index < len(members):
+                raise CompileError(
+                    f"{key}[{value.index}] is out of range; {key} has {len(members)} instances"
+                )
+            key = members[value.index]
+        if key in self.voids:
+            tool, owner = self.voids[key]
+            return key, tool, owner
+        obj = self.objects.get(key)
+        if obj is None or not hasattr(obj, "Shape"):
+            raise CompileError(f"{op} source is not a built feature: {key}")
+        return key, obj.Shape, None
+
+    def _placements(self, op: str, args: dict[str, Any], shape: Any) -> list[Any]:
+        """The transforms to apply, one per extra instance (instance 0 is the source itself)."""
+        Vector = self.FreeCAD.Vector
+        if op == "mirror":
+            plane = args.get("plane")
+            if not isinstance(plane, Ref) or plane.path[0] not in _PLANE_AXES:
+                raise CompileError(
+                    f"mirror `plane` must be one of {', '.join(sorted(_PLANE_AXES))}, got {plane!r}"
+                )
+            local_x, local_y = _PLANE_AXES[plane.path[0]]
+            normal = Vector(*local_x).cross(Vector(*local_y))
+            return [lambda s, n=normal: s.mirror(Vector(0, 0, 0), n)]
+
+        kind = args.get("type")
+        if not isinstance(kind, Ref) or kind.path[0] not in {"linear", "circular"}:
+            raise CompileError(f"pattern `type` must be linear or circular, got {kind!r}")
+        count = int(self._positive(args.get("count"), "pattern count"))
+        if count < 2:
+            raise CompileError(f"pattern count must be at least 2, got {count}")
+
+        if kind.path[0] == "linear":
+            spacing = self._positive(args.get("spacing"), "pattern spacing")
+            direction = args.get("dir")
+            if direction is None:
+                raise CompileError(
+                    "a linear pattern needs `dir` to say which way it steps; grammar.md §4.2 does "
+                    "not define one, so it must be given explicitly rather than guessed"
+                )
+            if not isinstance(direction, Ref) or direction.path[0] not in _PLANE_AXES:
+                raise CompileError(f"pattern `dir` must name an axis, got {direction!r}")
+            local_x, local_y = _PLANE_AXES[direction.path[0]]
+            step = Vector(*local_x).cross(Vector(*local_y)) * spacing
+            return [_translation(step * i) for i in range(1, count)]
+
+        angle = self._positive(args.get("angle"), "pattern angle")
+        axis = args.get("axis")
+        if axis is None:
+            raise CompileError(
+                "a circular pattern needs `axis` to say what it turns about; grammar.md §4.2 does "
+                "not define one, so it must be given explicitly rather than guessed"
+            )
+        if not isinstance(axis, Ref) or len(axis.path) != 2 or axis.path[1] != "axis":
+            raise CompileError(f"pattern `axis` must be a <feature>.axis reference, got {axis!r}")
+        if axis.path[0] not in self.axes:
+            raise CompileError(f"no axis recorded for {axis.path[0]}")
+        base, unit = self.axes[axis.path[0]]
+        return [_rotation(base, unit, angle * i) for i in range(1, count)]
+
+    def _replicate(self, name: str, op: str, args: dict[str, Any]) -> Any:
+        """pattern / mirror: repeat a feature (grammar.md §4.2)."""
+        key, source, owner = self._source_feature(args.get("feature"), op)
+        copies = []
+        for place in self._placements(op, args, source):
+            copy = place(source.copy())
+            if (copy.CenterOfMass - source.CenterOfMass).Length < 1e-6:
+                raise CompileError(
+                    f"{op} of {key} produces an instance on top of the original; check the "
+                    f"{'plane' if op == 'mirror' else 'axis or direction'} it is given"
+                )
+            copies.append(copy)
+
+        members = [key]
+        for index, copy in enumerate(copies, start=1):
+            member = f"{name}#{index}"
+            if owner is None:
+                obj = self.doc.addObject("PartDesign::Feature", member)
+                obj.Shape = copy
+                self.objects[member] = obj
+                self.axes[member] = (copy.CenterOfMass, self.axes[key][1])
+            else:
+                target = self.objects[owner]
+                cut = target.Shape.cut(copy)
+                if cut.ShapeType == "Compound" and len(cut.Solids) == 1:
+                    cut = cut.Solids[0]
+                if cut.Volume >= target.Shape.Volume:
+                    raise CompileError(f"{op} instance {index} of {key} removed no material")
+                target.Shape = cut
+                self.voids[member] = (copy, owner)
+            members.append(member)
+
+        self.instances[name] = members
+        return members
 
     def _target_edges(self, value: Any, op: str):
         """Resolve an `on=<feature>.<edge_role>` argument to (owner name, edges)."""
@@ -389,7 +500,7 @@ class FreeCADBackend:
         if cut.Volume >= target.Shape.Volume:
             raise CompileError(f"pocket removed no material from {owner}: it misses the solid")
         target.Shape = cut
-        self.voids[name] = tool
+        self.voids[name] = (tool, owner)
         return tool
 
     def edit(self, target: str, field_name: str, value: Any) -> None:
@@ -415,6 +526,22 @@ class FreeCADBackend:
         if not model.isValid():
             raise CompileError("program produced an invalid solid")
         return model
+
+
+def _translation(offset: Any):
+    def place(shape: Any) -> Any:
+        shape.translate(offset)
+        return shape
+
+    return place
+
+
+def _rotation(base: Any, axis: Any, degrees: float):
+    def place(shape: Any) -> Any:
+        shape.rotate(base, axis, degrees)
+        return shape
+
+    return place
 
 
 def _anonymous_name(index: int) -> str:
