@@ -8,7 +8,7 @@ from typing import Any, Protocol
 
 from .ast import OpCall, Program, Quantity, Ref
 from .registry import ReferenceError, ReferenceRegistry
-from .roles import RoleError, resolve_face
+from .roles import RoleError, resolve_edges, resolve_face
 from .roles import face_normal as _face_normal
 
 
@@ -106,6 +106,9 @@ class FreeCADBackend:
         # Material-removal features. Kept out of `self.objects` because finish() fuses what
         # is in there, and fusing a pocket would put back the material it removed.
         self.voids: dict[str, Any] = {}
+        # Features that reshape an existing body without producing geometry of their own
+        # (grammar.md §5: fillet/chamfer expose no new roles). Name -> the body they altered.
+        self.modifiers: dict[str, str] = {}
 
     def reset(self) -> None:
         """Drop all state, so one backend can compile successive programs independently.
@@ -122,6 +125,7 @@ class FreeCADBackend:
                 self.doc.removeObject(obj.Name)
         self.axes.clear()
         self.voids.clear()
+        self.modifiers.clear()
 
     def close(self) -> None:
         """Release the FreeCAD document. Idempotent.
@@ -138,6 +142,7 @@ class FreeCADBackend:
         self.objects.clear()
         self.axes.clear()
         self.voids.clear()
+        self.modifiers.clear()
 
     def __enter__(self) -> FreeCADBackend:
         return self
@@ -271,6 +276,8 @@ class FreeCADBackend:
             return obj
         if op == "pocket":
             return self._pocket(name, args)
+        if op in {"fillet", "chamfer"}:
+            return self._round_edges(name, op, args)
         raise CompileError(f"FreeCAD backend operation not implemented: {op}")
 
     def _target_face(self, value: Any):
@@ -292,6 +299,54 @@ class FreeCADBackend:
         if isinstance(face, list):
             raise CompileError(f"pocket `on` names {len(face)} faces; it needs exactly one")
         return owner, face
+
+    def _target_edges(self, value: Any, op: str):
+        """Resolve an `on=<feature>.<edge_role>` argument to (owner name, edges)."""
+        if not isinstance(value, Ref) or len(value.path) != 2:
+            raise CompileError(f"{op} `on` must be a <feature>.<role> reference, got {value!r}")
+        owner, role = value.path
+        obj = self.objects.get(owner)
+        if obj is None or not hasattr(obj, "Shape"):
+            raise CompileError(f"{op} target is not a built solid: {owner}")
+        if owner not in self.axes:
+            raise CompileError(f"no build direction recorded for {owner}")
+        _, direction = self.axes[owner]
+        try:
+            # Resolved from the body as it stands now, so an earlier op that reshaped it is
+            # reflected here — that is what makes a reference survive its own edit chain.
+            edges = resolve_edges(obj.Shape, direction, role)
+        except RoleError as exc:
+            raise CompileError(str(exc)) from exc
+        return owner, edges
+
+    def _round_edges(self, name: str, op: str, args: dict[str, Any]) -> Any:
+        """fillet / chamfer: reshape a body along the edges a role names (grammar.md §4.1)."""
+        owner, edges = self._target_edges(args.get("on"), op)
+        key = "radius" if op == "fillet" else "dist"
+        size = self._positive(args.get(key), f"{op} {key}")
+
+        target = self.objects[owner]
+        before = target.Shape.Volume
+        try:
+            build = target.Shape.makeFillet if op == "fillet" else target.Shape.makeChamfer
+            result = build(size, edges)
+        except Exception as exc:
+            # OCCT reports an unbuildable blend as StdFail_NotDone, which says nothing about
+            # why. The size relative to the feature is almost always the reason.
+            raise CompileError(
+                f"{op} of {size:g} on {owner} could not be built; it is probably too large "
+                f"for the geometry it has to fit into"
+            ) from exc
+        if result.ShapeType == "Compound" and len(result.Solids) == 1:
+            result = result.Solids[0]
+        if not result.isValid():
+            raise CompileError(f"{op} of {size:g} on {owner} produced an invalid solid")
+        if result.Volume >= before:
+            raise CompileError(f"{op} of {size:g} removed no material from {owner}")
+
+        target.Shape = result
+        self.modifiers[name] = owner
+        return target
 
     def _pocket(self, name: str, args: dict[str, Any]) -> Any:
         """Cut into a face of an existing solid (grammar.md §4.1).

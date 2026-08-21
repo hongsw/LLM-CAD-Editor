@@ -9,6 +9,7 @@ parameters change.
 from __future__ import annotations
 
 import math
+from collections import Counter
 
 import pytest
 
@@ -204,3 +205,125 @@ def test_pocket_still_reports_through_the_compile_error_contract():
     with pytest.raises(CompileError) as excinfo:
         built(PLATE + "\nh1 = pocket(on=b.wall, circle=[center=b.axis, r=8], depth=12);")
     assert not isinstance(excinfo.value, RoleError)
+
+
+# --- fillet and chamfer -----------------------------------------------------------
+
+
+def _blend_faces(shape):
+    return [f for f in shape.Faces if type(f.Surface).__name__ == "Cylinder"]
+
+
+def test_fillet_rounds_the_edges_the_role_names():
+    backend = built(PLATE + "\ne1 = fillet(on=b.edge_top, radius=3);")
+    shape = backend.objects["b"].Shape
+    assert shape.isValid()
+    assert len(shape.Solids) == 1
+    # Four blend faces, one per top edge, and the four corner patches OCCT adds.
+    assert len(_blend_faces(shape)) == 4
+    assert shape.Volume < 100 * 100 * 20
+    # Each edge loses roughly (1 - pi/4) * r^2 of section; corners make it inexact.
+    removed = 100 * 100 * 20 - shape.Volume
+    assert removed == pytest.approx(4 * (1 - math.pi / 4) * 3**2 * 100, rel=0.05)
+
+
+def test_chamfer_cuts_the_edges_the_role_names():
+    backend = built(PLATE + "\ne1 = chamfer(on=b.edge_top, dist=3);")
+    shape = backend.objects["b"].Shape
+    assert shape.isValid()
+    removed = 100 * 100 * 20 - shape.Volume
+    # A 45-degree triangular prism per edge: d^2 / 2 in section.
+    assert removed == pytest.approx(4 * (3**2 / 2) * 100, rel=0.05)
+
+
+def test_a_fillet_removes_less_than_a_chamfer_of_the_same_size():
+    """Geometric invariant: (1 - pi/4) r^2 is about 0.21 r^2, against d^2/2 at 0.5 d^2.
+
+    Cheap to state and it would catch the two being wired to the same OCCT call.
+    """
+    rounded = built(PLATE + "\ne1 = fillet(on=b.edge_top, radius=3);").objects["b"].Shape
+    cut = built(PLATE + "\ne1 = chamfer(on=b.edge_top, dist=3);").objects["b"].Shape
+    assert rounded.Volume > cut.Volume
+
+
+@pytest.mark.parametrize("length", [20, 60])
+def test_an_edge_reference_survives_a_parameter_change(length):
+    backend = built(
+        f"plate = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=plate, length={length});\n"
+        "e1 = fillet(on=b.edge_top, radius=3);"
+    )
+    blends = _blend_faces(backend.objects["b"].Shape)
+    assert len(blends) == 4
+    # The blend sits at the top of the plate wherever the top now is.
+    assert max(f.CenterOfMass.z for f in blends) == pytest.approx(length - 3 + 3 * 2 / math.pi, abs=0.5)
+
+
+def test_an_edge_reference_re_resolves_after_the_body_is_restructured():
+    """The strongest form of the claim: the reference survives a *structural* change.
+
+    Boring the top face gives it a fifth edge — the bore rim — so `b.edge_top` now names
+    five edges rather than four, and a later fillet rounds the rim too. Nothing about the
+    fillet statement changed; it re-resolved against the body as it now stands.
+    """
+    from dsl.roles import resolve_edges as resolve
+
+    plain = built(PLATE)
+    assert len(resolve(*_shape_and_direction(plain), "edge_top")) == 4
+
+    bored = built(PLATE + "\nh1 = pocket(on=b.face_top, circle=[center=b.axis, r=8], depth=10);")
+    edges = resolve(*_shape_and_direction(bored), "edge_top")
+    assert len(edges) == 5
+    assert sorted(round(e.Length, 2) for e in edges) == [
+        pytest.approx(2 * math.pi * 8, abs=0.01),
+        100.0,
+        100.0,
+        100.0,
+        100.0,
+    ]
+
+    both = built(
+        PLATE + "\nh1 = pocket(on=b.face_top, circle=[center=b.axis, r=8], depth=10);"
+        "\ne1 = fillet(on=b.edge_top, radius=3);"
+    )
+    surfaces = Counter(type(f.Surface).__name__ for f in both.objects["b"].Shape.Faces)
+    # Four straight blends plus the bore wall are cylindrical; rounding the circular rim
+    # produces a torus, which is the proof the rim was in the set the reference named.
+    assert surfaces["Cylinder"] == 5
+    assert surfaces["Toroid"] == 1
+
+
+def test_fillet_and_chamfer_do_not_add_a_body_to_the_model():
+    """They reshape an existing solid; grammar.md §5 gives them no roles and no geometry."""
+    source = PLATE + "\ne1 = fillet(on=b.edge_top, radius=3);"
+    backend = FreeCADBackend()
+    model = compile_program(parse(source), backend)
+    assert set(backend.objects) == {"plate", "b"}
+    assert backend.modifiers == {"e1": "b"}
+    assert model.Volume == pytest.approx(backend.objects["b"].Shape.Volume)
+
+
+def test_an_unnamed_chamfer_works_like_the_spec_example():
+    """grammar.md §7 ends with a bare `chamfer(on=body.edge_top, dist=1.5);`."""
+    backend = built(PLATE + "\nchamfer(on=b.edge_top, dist=1.5);")
+    assert backend.objects["b"].Shape.Volume < 100 * 100 * 20
+    assert list(backend.modifiers.values()) == ["b"]
+
+
+def test_a_blend_too_large_for_the_geometry_says_so():
+    """OCCT reports StdFail_NotDone, which says nothing about why."""
+    with pytest.raises(CompileError, match="probably too large for the geometry"):
+        built(PLATE + "\ne1 = fillet(on=b.edge_top, radius=80);")
+
+
+@pytest.mark.parametrize(
+    ("source", "message"),
+    [
+        (PLATE + "\ne1 = fillet(on=b, radius=3);", "must be a <feature>.<role>"),
+        (PLATE + "\ne1 = fillet(on=b.face_top, radius=3);", "not an edge role: face_top"),
+        (PLATE + "\ne1 = fillet(on=b.edge_top, radius=0);", "fillet radius must be positive"),
+        (PLATE + "\ne1 = chamfer(on=b.edge_top, dist=-1);", "chamfer dist must be positive"),
+    ],
+)
+def test_malformed_blends_are_rejected(source, message):
+    with pytest.raises(CompileError, match=message):
+        built(source)

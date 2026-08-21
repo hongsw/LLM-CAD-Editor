@@ -63,6 +63,8 @@ BOTH_ACCEPT = {
     # exactly the migration test_symbolic_backend_accepts_every_kernel_only_rejection exists
     # to force.
     "pocket": CIRCLE + "\nh = pocket(on=body.face_top, circle=[center=body.axis, r=6], depth=180);",
+    "fillet": CIRCLE + "\ne = fillet(on=body.edge_top, radius=2);",
+    "chamfer_unnamed": CIRCLE + "\nchamfer(on=body.edge_top, dist=1.5);",
 }
 
 # Programs rejected ABOVE the backend (compile_program dispatch guards + ReferenceRegistry),
@@ -135,14 +137,6 @@ KERNEL_ONLY_REJECTS = {
     "replace": (
         CIRCLE + "\nreplace(target=body, with=extrude(profile=sk, length=300));",
         "FreeCAD replacement requires feature-history rebuild",
-    ),
-    "fillet": (
-        CIRCLE + "\ne = fillet(on=body.edge_top, radius=2);",
-        "FreeCAD backend operation not implemented: fillet",
-    ),
-    "chamfer_unnamed": (
-        CIRCLE + "\nchamfer(on=body.edge_top, dist=1.5);",
-        "FreeCAD backend operation not implemented: chamfer",
     ),
     "revolve": (
         "sk = sketch(plane=XY, circle=[center=origin, r=20]);\n"
@@ -295,9 +289,7 @@ def test_replace_requires_feature_history_rebuild(kernel):
 @pytest.mark.parametrize(
     "case",
     [
-        # `pocket` is no longer here: the kernel backend implements it.
-        "fillet",
-        "chamfer_unnamed",
+        # pocket, fillet and chamfer are no longer here: the kernel backend implements them.
         "revolve",
         "groove",
         "pattern",
@@ -311,12 +303,14 @@ def test_unimplemented_op_rejected(kernel, case):
 
 
 def test_unimplemented_op_message_names_the_op_not_the_auto_name(kernel):
-    """An unnamed edit_op statement becomes `__op_<index>`; the message must still cite the op."""
+    """An unnamed statement gets an internal key; the message must still cite the op."""
     error = _expect_compile_error(
         kernel,
-        CIRCLE + "\nchamfer(on=body.edge_top, dist=1.5);",
-        "FreeCAD backend operation not implemented: chamfer",
+        "sk = sketch(plane=XY, circle=[center=origin, r=2]);\nb = extrude(profile=sk, length=9);\n"
+        "mirror(feature=b, plane=XY);",
+        "FreeCAD backend operation not implemented: mirror",
     )
+    assert "anonymous" not in str(error)
     assert "__op_" not in str(error)
 
 
