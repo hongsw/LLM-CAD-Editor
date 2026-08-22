@@ -37,14 +37,23 @@ class EditBackend(Protocol):
     Two methods, because two are called: `editor/infer.py` needs `generate`, and
     `verify/repair.py` needs `repair`. Keep this list exactly as long as the call sites
     justify — a Protocol that promises more than is used cannot be checked against reality.
+
+    Both methods return **clean DSL**: the prompt envelope (docs/prompt-template.md §5) is
+    already removed, and a decode that was not terminated by `<<<END>>>` has already been
+    reported as `editor.prompt.PromptError` rather than returned as a shorter program. This
+    was previously unstated, yet `verify/repair.py` takes `repair(...)`'s return value
+    straight into `_compile`, so it must hold. Extraction belongs to the backend because only
+    the backend sees the raw decode, which is where truncation is detectable at all. Test
+    doubles that already return bare DSL are correct as they are and must not be passed
+    through the extractor.
     """
 
     def generate(self, prompt: str, valid_refs: list[str] | None = None) -> str:
-        """Emit edited DSL for a prompt."""
+        """Emit edited DSL for a prompt, envelope already stripped."""
         ...
 
     def repair(self, dsl: str, instruction: dict, feedback: str) -> str:
-        """Re-emit `dsl` given why the verification loop rejected it."""
+        """Re-emit `dsl` given why the verification loop rejected it, envelope stripped."""
         ...
 
 

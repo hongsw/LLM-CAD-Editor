@@ -51,35 +51,52 @@ class EditPair:
 
 
 def _cylinder_to_prism(rng: random.Random) -> tuple[str, str, str]:
-    """A round body becomes a rectangular one — grammar.md §6's re-binding case."""
+    """A round body becomes a rectangular one — grammar.md §6's re-binding case.
+
+    Half the draws put a `fillet` on `body.edge_top` *between* the body and the `replace`,
+    so the replacement actually has a downstream reference to re-bind. Without that variant
+    grammar §6's headline behaviour is never exercised by generated data: every pair ends at
+    the body, `has_downstream_refs` is False in every record, and the branch of the
+    instruction template that promises the downstream statements still resolve is dead.
+    """
     radius = rng.choice([8, 12, 20, 30])
     length = rng.choice([40, 90, 150, 200])
     side = radius * 2
+    blend = rng.choice([0, radius // 4])
+    downstream = f"e1 = fillet(on=body.edge_top, radius={blend});\n" if blend else ""
     before = (
         f"sk = sketch(plane=XY, circle=[center=origin, r={radius}]);\n"
-        f"body = extrude(profile=sk, length={length});"
-    )
+        f"body = extrude(profile=sk, length={length});\n" + downstream
+    ).rstrip("\n")
     after = (
         f"sk = sketch(plane=XY, circle=[center=origin, r={radius}]);\n"
         f"sk2 = sketch(plane=XY, rect=[w={side}, h={side}]);\n"
-        f"body = extrude(profile=sk, length={length});\n"
-        f"replace(target=body, with=extrude(profile=sk2, length={length}));"
+        f"body = extrude(profile=sk, length={length});\n" + downstream + f"replace(target=body, "
+        f"with=extrude(profile=sk2, length={length}));"
     )
     return "cylinder_to_prism", before, after
 
 
 def _fillet_to_chamfer(rng: random.Random) -> tuple[str, str, str]:
-    """Same edges, different treatment: a blend becomes a cut."""
+    """Same edges, different treatment: a blend becomes a cut.
+
+    The radius and the distance are drawn *independently and never equal*. Reusing one draw
+    for both made the pair symmetric in its own parameters, so any consumer that swapped
+    "the fillet's radius" for "the chamfer's distance" — a sentence saying the size went
+    from 3 mm to 3 mm — produced identical text and no test could see the swap. A chamfer
+    whose leg differs from the fillet it replaces is also the ordinary real case.
+    """
     side = rng.choice([40, 60, 100])
     height = rng.choice([10, 25, 50])
-    size = rng.choice([2, 3, 5])
+    radius = rng.choice([2, 3, 5])
+    dist = rng.choice([size for size in (2, 3, 4, 5, 6) if size != radius])
     base = (
         f"sk = sketch(plane=XY, rect=[w={side}, h={side}]);\nbody = extrude(profile=sk, length={height});\n"
     )
     return (
         "fillet_to_chamfer",
-        base + f"e1 = fillet(on=body.edge_top, radius={size});",
-        base + f"e1 = chamfer(on=body.edge_top, dist={size});",
+        base + f"e1 = fillet(on=body.edge_top, radius={radius});",
+        base + f"e1 = chamfer(on=body.edge_top, dist={dist});",
     )
 
 
