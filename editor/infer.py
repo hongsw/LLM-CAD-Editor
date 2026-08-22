@@ -11,13 +11,13 @@ of the prior work's roadmap.
 
 from __future__ import annotations
 
-from .model import EditModel
+from .model import EditBackend
 
 
 def edit_once(
     instruction: str,
     current_dsl: str,
-    model: EditModel,
+    model: EditBackend,
     retrieved_examples: list[str] | None = None,
     valid_refs: list[str] | None = None,
 ) -> str:
@@ -27,5 +27,19 @@ def edit_once(
 
 
 def _build_prompt(instruction, current_dsl, examples) -> str:
-    # TODO(M3): assemble the prompt template (instruction / current DSL / few-shot similar examples)
+    # TODO(M3): assemble the prompt template (instruction / current DSL / few-shot similar examples).
+    # Unspecified in dsl/grammar.md, which is the frozen authority — the template has to be
+    # decided and written down before it is implemented, or the training data and the
+    # inference path will disagree about what a prompt is.
+    raise NotImplementedError
+
+
+def build_repair_prompt(dsl: str, instruction: dict, feedback: str) -> str:
+    """Prompt for a second attempt: the rejected program plus why it was rejected.
+
+    Separate from `_build_prompt` because the inputs differ — a repair has no few-shot
+    examples and does have the verification loop's reasons, which `verify/repair.py`
+    already formats for a reader.
+    """
+    # TODO(M3): same dependency as _build_prompt — the template is not specified yet.
     raise NotImplementedError

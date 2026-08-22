@@ -275,8 +275,13 @@ def test_an_unfixable_edit_goes_to_a_human():
 
 def test_the_loop_stops_repairing_at_the_configured_limit():
     class Stubborn:
+        """A backend that answers, but never usefully. Implements the whole contract."""
+
         def __init__(self):
             self.calls = 0
+
+        def generate(self, prompt, valid_refs=None):
+            return UNBUILDABLE
 
         def repair(self, dsl, instruction, message):
             self.calls += 1
@@ -294,6 +299,9 @@ def test_a_model_that_fixes_the_edit_ends_the_loop_early():
     class Eventually:
         def __init__(self):
             self.calls = 0
+
+        def generate(self, prompt, valid_refs=None):
+            return SOUND
 
         def repair(self, dsl, instruction, message):
             self.calls += 1

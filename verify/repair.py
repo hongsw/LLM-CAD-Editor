@@ -23,6 +23,7 @@ from dataclasses import dataclass, field
 from enum import Enum
 from typing import Any
 
+from editor.model import ModelUnavailable, require_backend
 from verify import kernel as kernel_stage
 from verify import rules as rules_stage
 from verify import type_check as type_stage
@@ -164,6 +165,11 @@ def feedback(reports: list[StageReport]) -> str:
 def run(dsl_text: str, instruction: dict, model: Any, cfg: dict, **stages: Any) -> RepairOutcome:
     """Run the verify → repair → (human) loop."""
     max_rounds = int(cfg.get("verify", {}).get("repair", {}).get("max_self_repair", 3))
+    if model is not None:
+        # Checked once, here, so a backend that does not implement the contract is named at
+        # the boundary rather than surfacing as an AttributeError several frames inside the
+        # loop. `model=None` stays legal: it means "verify only, escalate on failure".
+        require_backend(model)
     current = dsl_text
     log: list[str] = []
 
@@ -194,6 +200,19 @@ def run(dsl_text: str, instruction: dict, model: Any, cfg: dict, **stages: Any) 
                 stages_run=ran,
                 stages_skipped=skipped,
             )
-        current = model.repair(current, instruction, message)
+        try:
+            current = model.repair(current, instruction, message)
+        except ModelUnavailable as exc:
+            # A model that cannot answer has not rejected the edit; it has abstained.
+            log.append(f"model unavailable: {exc}")
+            return RepairOutcome(
+                resolved=False,
+                rounds=attempt,
+                final_dsl=current,
+                escalated_to_human=True,
+                failure_log=log,
+                stages_run=ran,
+                stages_skipped=skipped,
+            )
 
     raise AssertionError("unreachable: the loop returns on the last attempt")
