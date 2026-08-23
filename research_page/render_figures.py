@@ -170,6 +170,67 @@ def three_planes(plane_of) -> str:
     )
 
 
+# One render per operation grammar.md §4 defines and the kernel builds. These exist to be
+# LOOKED AT: a groove that cut the bottom of a part instead of the top passed every volume
+# assertion, because the material removed is identical either way. The picture is what
+# caught it, so the pictures are part of the suite's reach.
+OPERATIONS: tuple[tuple[str, str, str, dict[str, object]], ...] = (
+    (
+        "op-pocket",
+        "b",
+        "plate = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=plate, length=20);\n"
+        "h1 = pocket(on=b.face_top, circle=[center=b.axis, r=18], depth=12);",
+        {"elev": 26},
+    ),
+    (
+        "op-fillet",
+        "b",
+        "plate = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=plate, length=20);\n"
+        "e1 = fillet(on=b.edge_top, radius=8);",
+        {"elev": 22},
+    ),
+    (
+        "op-chamfer",
+        "b",
+        "plate = sketch(plane=XY, rect=[w=100, h=100]);\nb = extrude(profile=plate, length=20);\n"
+        "e1 = chamfer(on=b.edge_top, dist=8);",
+        {"elev": 22},
+    ),
+    (
+        "op-revolve",
+        "d",
+        "sk = sketch(plane=XZ, rect=[w=40, h=15]);\nd = revolve(profile=sk, axis=XY, angle=270);",
+        {"elev": 26},
+    ),
+    (
+        "op-groove",
+        "d",
+        "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+        "g = sketch(plane=XZ, rect=[w=30, h=6]);\n"
+        "gr = groove(on=d.face_top, profile=g, axis=XY, angle=360);",
+        {"elev": 30},
+    ),
+    (
+        "op-pattern",
+        "body",
+        "sk1 = sketch(plane=XY, circle=[center=origin, r=20]);\nbody = extrude(profile=sk1, length=60);\n"
+        "mk = sketch(plane=XY, rect=[w=14, h=14]);\nmark = extrude(profile=mk, length=1);\n"
+        "h1 = pocket(on=body.face_top, circle=[center=mark.axis, r=3], depth=50);\n"
+        "p1 = pattern(feature=h1, type=circular, count=4, angle=90, axis=body.axis);",
+        {"elev": 34},
+    ),
+)
+
+
+def render_operations() -> None:
+    """Render one figure per kernel-backed operation, and print what each measured."""
+    for name, feature, source, view in OPERATIONS:
+        _, parts = build(source)
+        shape = parts[feature]
+        render([shape], name, size=(4.4, 3.8), azim=-52, zoom=0.92, **view)
+        print(f"{name:<15} volume {shape.Volume:11.2f}  faces {len(shape.Faces):2d}  valid {shape.isValid()}")
+
+
 def main() -> None:
     OUT.mkdir(exist_ok=True)
 
@@ -220,6 +281,8 @@ def main() -> None:
         )
         print(f"{name:<15} {extents}")
     crop_pair_to_union(pair)
+
+    render_operations()
 
     print(f"\nwrote {len(list(OUT.glob('*.png')))} figures to {OUT}")
 

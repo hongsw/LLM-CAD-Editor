@@ -308,6 +308,31 @@ figcaption {
   max-width: 78ch;
 }
 
+/* --- operation gallery --------------------------------------------------- */
+
+.ops {
+  display: grid;
+  /* Six figures: three columns leaves no dead cell at this width. */
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 1px;
+  background: var(--rule-faint);
+  border: 1px solid var(--rule);
+  margin: 26px 0 8px;
+}
+.op { margin: 0; border: 0; box-shadow: none; background: var(--sheet); padding: 10px 12px 12px; }
+/* The renders differ in aspect (a patterned cylinder is portrait, a plate is not),
+   so the cell fixes the frame and the image is fitted inside it. Without this one
+   portrait figure sets the height of its whole row. */
+.op img { width: 100%; display: block; aspect-ratio: 4 / 3; object-fit: contain; }
+.op figcaption {
+  padding: 6px 0 0;
+  font-family: "IBM Plex Mono", ui-monospace, monospace;
+  font-size: 10.5px;
+  line-height: 1.5;
+  color: var(--graphite-soft);
+  overflow-wrap: anywhere;
+}
+
 /* --- data tables --------------------------------------------------------- */
 
 .table-wrap { overflow-x: auto; margin: 22px 0; }
@@ -588,14 +613,59 @@ value        ::= number unit? | reference | string
       </div>
       <figcaption>
         Seven defects of this kind were found by running the compiler against the real kernel for the first
-        time, and fixed together. The regression suite went from 20 tests to 136.
+        time, and fixed together. The regression suite has gone from 20 tests to 435.
       </figcaption>
     </figure>
   </div>
 </section>
 
 <section>
-  <div class="rail">§ 05<br>Verification</div>
+  <div class="rail">§ 05<br>Operations</div>
+  <div class="body">
+    <h2>Every operation the grammar defines, built</h2>
+    <p>
+      Each of these is the actual OCCT solid the compiler produced from the source beneath it, rendered by
+      <code>research_page/render_figures.py</code>. Nothing here is drawn.
+    </p>
+    <div class="ops">
+      <figure class="op"><img src="figures/op-pocket.png" alt="A square plate with a blind cylindrical pocket in its top face.">
+        <figcaption>pocket(on=b.face_top, circle=[center=b.axis, r=18], depth=12)</figcaption></figure>
+      <figure class="op"><img src="figures/op-fillet.png" alt="A plate whose top edges are rounded into a smooth blend.">
+        <figcaption>fillet(on=b.edge_top, radius=8)</figcaption></figure>
+      <figure class="op"><img src="figures/op-chamfer.png" alt="A plate whose top edges are cut flat at 45 degrees.">
+        <figcaption>chamfer(on=b.edge_top, dist=8)</figcaption></figure>
+      <figure class="op"><img src="figures/op-revolve.png" alt="A disc swept through 270 degrees, with a quarter missing.">
+        <figcaption>revolve(profile=sk, axis=XY, angle=270)</figcaption></figure>
+      <figure class="op"><img src="figures/op-groove.png" alt="A disc with an annular groove cut into its top face.">
+        <figcaption>groove(on=d.face_top, profile=g, axis=XY, angle=360)</figcaption></figure>
+      <figure class="op"><img src="figures/op-pattern.png" alt="A cylinder with four holes evenly spaced about its axis.">
+        <figcaption>pattern(feature=h1, type=circular, count=4, angle=90, axis=body.axis)</figcaption></figure>
+    </div>
+
+    <h3>One of these was wrong, and only the picture said so</h3>
+    <p>
+      The groove above used to cut the <em>bottom</em> of the disc. <code>on=</code> was resolved to find the
+      body and then its position was discarded, so the tool stayed where its own profile sketch sat &mdash; at
+      the plane origin.
+    </p>
+    <div class="callout">
+      <p>
+        Every numeric assertion passed. A groove at the origin removes exactly as much material as one seated
+        on the top face &mdash; 83566.36, matching &pi;&middot;40&sup2;&middot;20 &minus;
+        &pi;&middot;30&sup2;&middot;6 to the last digit. Only the position differed.
+      </p>
+    </div>
+    <p>
+      Which is the argument for stage 3 of the loop below, made against this project's own code: reading an
+      argument and then ignoring it produces geometry that measures correctly and is not what the program
+      says. The regression tests for it assert where the tool sits, not how much it removed &mdash; the volume
+      is precisely the number that cannot tell the two apart.
+    </p>
+  </div>
+</section>
+
+<section>
+  <div class="rail">§ 06<br>Verification</div>
   <div class="body">
     <h2>Four checks, then a human for the rest</h2>
     <p>
@@ -610,20 +680,20 @@ value        ::= number unit? | reference | string
       <li><span class="n">04</span><div><h4>Type preservation</h4><p>Is it still the same kind of part? Reuses the part classifier from the prior project stage.</p></div></li>
     </ol>
     <p style="margin-top:20px">
-      Stages 2 and 3 are why the fixes in &sect;04 mattered before anything else: both measure the compiled
+      Stages 2 and 3 are why the fixes in &sect;04 and &sect;05 mattered before anything else: both measure the compiled
       solid, so both inherit whatever the compiler got wrong.
     </p>
   </div>
 </section>
 
 <section>
-  <div class="rail">§ 06<br>Status</div>
+  <div class="rail">§ 07<br>Status</div>
   <div class="body">
     <h2>What runs today</h2>
     <p>
-      This is a twelve-month research project currently at M2 of twelve. The DSL layer is real and tested
-      against the kernel; the model, verification and deployment layers are scaffolded and not yet
-      implemented. The table is the honest version.
+      This is a twelve-month research project. The DSL layer and every operation the grammar defines are
+      real and tested against the kernel. The verification loop runs two of its four stages, and says so in
+      every result it produces. The model itself is not built here. The table is the honest version.
     </p>
     <div class="table-wrap">
       <table>
@@ -632,24 +702,25 @@ value        ::= number unit? | reference | string
         </thead>
         <tbody>
           <tr><td><code>dsl/</code> parser, AST, registry</td><td><span class="state done">working</span></td><td>Hand-written recursive descent, no parser generator. Grammar frozen at v1.</td></tr>
-          <tr><td><code>dsl/compiler.py</code> kernel backend</td><td><span class="state part">partial</span></td><td><code>sketch</code> and <code>extrude</code> execute on FreeCAD/OCCT. <code>pocket</code>, <code>fillet</code>, <code>chamfer</code>, <code>pattern</code>, <code>mirror</code> and history rebuild are the current milestone.</td></tr>
-          <tr><td><code>eval/</code> chain scoring</td><td><span class="state part">partial</span></td><td>Sequential-edit harness runs; the IoU metric is not implemented.</td></tr>
-          <tr><td><code>editor/</code> model and context</td><td><span class="state stub">scaffold</span></td><td>Fine-tuning and inference are M3+.</td></tr>
-          <tr><td><code>verify/</code> four-stage loop</td><td><span class="state stub">scaffold</span></td><td>M6.</td></tr>
+          <tr><td><code>dsl/compiler.py</code> kernel backend</td><td><span class="state done">working</span></td><td>Every operation <code>grammar.md</code> §4 defines now builds &mdash; see §05. <code>edit</code> and <code>replace</code> work by replaying a feature history, so downstream statements re-resolve against the rebuilt solid.</td></tr>
+          <tr><td><code>eval/</code> metrics</td><td><span class="state part">partial</span></td><td>IoU is computed exactly with kernel booleans rather than a voxel grid. The chain harness does not yet score end to end.</td></tr>
+          <tr><td><code>editor/</code> prompt and record</td><td><span class="state part">partial</span></td><td>The prompt envelope, the training record and truthful three-level instructions derived from an AST diff all work and are tested. Fine-tuning itself is not attempted here.</td></tr>
+          <tr><td><code>verify/</code> four-stage loop</td><td><span class="state part">2 of 4</span></td><td>Kernel and dimension rules run. Visual review needs a local VLM and type preservation needs the part classifier; both report NOT RUN rather than passing, and the loop's result says which stages it actually ran.</td></tr>
           <tr><td><code>deploy/</code> quantization, review UI</td><td><span class="state stub">scaffold</span></td><td>M10.</td></tr>
         </tbody>
       </table>
     </div>
     <p>
-      <code>edit()</code> &mdash; the project's primary operation, and the one every parameter-level metric
-      depends on &mdash; does not yet run against the kernel. It needs a replayable feature history, which is
-      the largest single gap in the current milestone.
+      <code>edit()</code> now runs against the kernel: a pocket cut 50&nbsp;mm into <code>body.face_top</code>
+      moves with the face when the body is lengthened, instead of being left inside the solid where the old
+      surface was. What remains unbuilt is the model itself &mdash; and the interface it must satisfy is now a
+      checked contract rather than something inferred from test doubles.
     </p>
   </div>
 </section>
 
 <section>
-  <div class="rail">§ 07<br>Targets</div>
+  <div class="rail">§ 08<br>Targets</div>
   <div class="body">
     <h2>What the work has to hit</h2>
     <p>
@@ -683,7 +754,7 @@ value        ::= number unit? | reference | string
 <footer>
   <span>Reference-Stable DSL for LLM CAD Editing</span>
   <span>FreeCAD 1.1.1 / OCCT &middot; Python 3.11</span>
-  <span>136 tests &middot; DSL v1 frozen</span>
+  <span>435 tests &middot; DSL v1 frozen</span>
 </footer>
 
 </div>
