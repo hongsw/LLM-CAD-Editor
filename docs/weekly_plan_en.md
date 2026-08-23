@@ -44,8 +44,8 @@ Deliverable & Files: `dsl/parser.py`
 ## M2 — Compiler + Eval Harness v1
 
 **W1**
-- [ ] Implement `dsl/compiler.py`: AST → FreeCAD Part/PartDesign calls
-- [ ] Get the §3 example (sketch/extrude/pocket/fillet) running end to end
+- [x] Implement `dsl/compiler.py`: AST → FreeCAD Part/PartDesign calls
+- [x] Get the §3 example (sketch/extrude/pocket/fillet) running end to end
 
 Deliverable & Files: `dsl/compiler.py`
 
@@ -68,21 +68,21 @@ Deliverable & Files: `eval/harness.py`
 
 Deliverable & Files: `eval/benchmarks/`, `dsl/grammar.md`
 
-- [ ] **Milestone (end of M2)**: Extended DSL v1 spec + sequential-edit benchmark v1
+- [x] **Milestone (end of M2)**: Extended DSL v1 spec + sequential-edit benchmark v1
 
 ---
 
 ## M3 — Compound-Edit Data Synthesis Kickoff
 
 **W1**
-- [ ] `data/synth/synthesize.py`: implement `synthesize_pairs()` for the cylinder→prism replace transform
-- [ ] Kernel filtering stubbed until M6 lands
+- [x] `data/synth/synthesize.py`: implement `synthesize_pairs()` for the cylinder→prism replace transform
+- [x] ~~Kernel filtering stubbed until M6 lands~~ → filtered by the real FreeCAD kernel (`verify_pair()`); no stub was used
 
 Deliverable & Files: `data/synth/synthesize.py`
 
 **W2**
-- [ ] Add the fillet↔chamfer transform
-- [ ] Add the hole-pattern-change transform
+- [x] Add the fillet↔chamfer transform
+- [x] Add the hole-pattern-change transform
 - [ ] Target throughput for the 30k-instruction dataset v1
 
 Deliverable & Files: `data/synth/synthesize.py`
@@ -163,15 +163,15 @@ Deliverable & Files: `eval/metrics.py`
 ## M6 — Four-Stage Verification Loop
 
 **W1**
-- [ ] `verify/kernel.py` `check()`: re-run via `dsl/compiler.py`
-- [ ] Validate B-rep (self-intersection, open shell)
+- [x] `verify/kernel.py` `check()`: re-run via `dsl/compiler.py`
+- [x] Validate B-rep (self-intersection, open shell)
 
 Deliverable & Files: `verify/kernel.py`
 
 **W2**
-- [ ] `verify/rules.py` `check()`: measure min wall thickness via trimesh/shapely
-- [ ] Measure hole-edge distance
-- [ ] Measure instruction-vs-result dimension against `config/default.yaml` thresholds
+- [x] `verify/rules.py` `check()`: measure min wall thickness via trimesh/shapely
+- [x] Measure hole-edge distance
+- [x] Measure instruction-vs-result dimension against `config/default.yaml` thresholds
 
 Deliverable & Files: `verify/rules.py`
 
@@ -183,7 +183,7 @@ Deliverable & Files: `verify/visual.py`
 
 **W4**
 - [ ] `verify/type_check.py` `check()`: reuse the prior-stage part classifier
-- [ ] Confirm the type is preserved pre/post edit
+- [x] Confirm the type is preserved pre/post edit
 
 Deliverable & Files: `verify/type_check.py`
 
@@ -192,13 +192,13 @@ Deliverable & Files: `verify/type_check.py`
 ## M7 — Self-Repair Loop + Mid-Term Demo
 
 **W1**
-- [ ] `verify/repair.py` `run()`: chain kernel→rules→visual→type_check
-- [ ] Structure failures and feed back into `editor/infer.py` regeneration
+- [x] `verify/repair.py` `run()`: chain kernel→rules→visual→type_check
+- [x] Structure failures and feed back into `editor/infer.py` regeneration
 
 Deliverable & Files: `verify/repair.py`
 
 **W2**
-- [ ] Enforce `verify.repair.max_self_repair` (3 rounds) → HITL handoff
+- [x] Enforce `verify.repair.max_self_repair` (3 rounds) → HITL handoff
 - [ ] Wire into the pending-review queue (precursor to `deploy/ui`)
 
 Deliverable & Files: `verify/repair.py`, `config/default.yaml`

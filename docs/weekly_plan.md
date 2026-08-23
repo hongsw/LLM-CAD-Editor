@@ -44,8 +44,8 @@
 ## M2 — 编译执行 + 评估框架 v1
 
 **W1**
-- [ ] 实现 `dsl/compiler.py`：AST → FreeCAD Part/PartDesign 调用
-- [ ] 跑通 §3 示例（sketch/extrude/pocket/fillet）
+- [x] 实现 `dsl/compiler.py`：AST → FreeCAD Part/PartDesign 调用
+- [x] 跑通 §3 示例（sketch/extrude/pocket/fillet）
 
 产出与文件：`dsl/compiler.py`
 
@@ -68,21 +68,21 @@
 
 产出与文件：`eval/benchmarks/`, `dsl/grammar.md`
 
-- [ ] **里程碑（M2 阶段末）**：扩展 DSL v1 规格 + 连续编辑基准 v1
+- [x] **里程碑（M2 阶段末）**：扩展 DSL v1 规格 + 连续编辑基准 v1
 
 ---
 
 ## M3 — 复合编辑数据合成启动
 
 **W1**
-- [ ] `data/synth/synthesize.py`：实现圆柱→多边形 replace 变换的 `synthesize_pairs()`
-- [ ] 内核校验暂用桩（真正过滤依赖 M6）
+- [x] `data/synth/synthesize.py`：实现圆柱→多边形 replace 变换的 `synthesize_pairs()`
+- [x] ~~内核校验暂用桩~~ → 直接用真实 FreeCAD 内核校验（`verify_pair()`），未走桩
 
 产出与文件：`data/synth/synthesize.py`
 
 **W2**
-- [ ] 新增圆角↔倒角合成变换
-- [ ] 新增孔阵列变更合成变换
+- [x] 新增圆角↔倒角合成变换
+- [x] 新增孔阵列变更合成变换
 - [ ] 目标吞吐对齐 30k 指令数据集 v1
 
 产出与文件：`data/synth/synthesize.py`
@@ -163,15 +163,15 @@
 ## M6 — 四重验证回路
 
 **W1**
-- [ ] `verify/kernel.py` 的 `check()`：调 `dsl/compiler.py` 重新生成模型
-- [ ] 做 B-rep 校验（自相交、开放壳）
+- [x] `verify/kernel.py` 的 `check()`：调 `dsl/compiler.py` 重新生成模型
+- [x] 做 B-rep 校验（自相交、开放壳）
 
 产出与文件：`verify/kernel.py`
 
 **W2**
-- [ ] `verify/rules.py` 的 `check()`：用 trimesh/shapely 测最小壁厚
-- [ ] 测孔边界距离
-- [ ] 测指令值 vs 结果尺寸，对照 `config/default.yaml` 阈值
+- [x] `verify/rules.py` 的 `check()`：用 trimesh/shapely 测最小壁厚
+- [x] 测孔边界距离
+- [x] 测指令值 vs 结果尺寸，对照 `config/default.yaml` 阈值
 
 产出与文件：`verify/rules.py`
 
@@ -183,7 +183,7 @@
 
 **W4**
 - [ ] `verify/type_check.py` 的 `check()`：复用先行零件分类器
-- [ ] 确认编辑前后类型不变
+- [x] 确认编辑前后类型不变
 
 产出与文件：`verify/type_check.py`
 
@@ -192,13 +192,13 @@
 ## M7 — Self-Repair 回路 + 中期演示
 
 **W1**
-- [ ] `verify/repair.py` 的 `run()`：串起 kernel→rules→visual→type_check
-- [ ] 失败原因结构化后回灌 `editor/infer.py` 重新生成
+- [x] `verify/repair.py` 的 `run()`：串起 kernel→rules→visual→type_check
+- [x] 失败原因结构化后回灌 `editor/infer.py` 重新生成
 
 产出与文件：`verify/repair.py`
 
 **W2**
-- [ ] 落实 `config` 中 `verify.repair.max_self_repair`（3 轮）→ HITL 移交路径
+- [x] 落实 `config` 中 `verify.repair.max_self_repair`（3 轮）→ HITL 移交路径
 - [ ] 接入待审队列（`deploy/ui` 前置）
 
 产出与文件：`verify/repair.py`, `config/default.yaml`

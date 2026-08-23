@@ -8,6 +8,13 @@ compound-edit-specific types (replace / restructure / constraint-preserving).
 
 The levels correspond to proposal Figure 2: parameter level is easiest,
 functional level is hardest.
+
+Scope, now that `data/synth/instructions.py` exists: this module covers exactly the case
+that one cannot — a pair whose edit no rule recognises, reported there as
+`InstructionUnavailable`. When the generator (or an AST diff of a real before/after pair)
+*knows* what changed, the three levels are derived templatically from the two programs and
+no VLM is involved; deriving them is what makes them checkable. See
+`docs/prompt-template.md` §6 for the template set and the fabrication guard.
 """
 
 from __future__ import annotations

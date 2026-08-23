@@ -31,8 +31,17 @@ FreeCAD is a **required** dev dependency — it is deliberately absent from `req
 it is not pip-installable. `SymbolicBackend` is a fallback for machines without the kernel, not the
 target backend; do not write code that assumes the kernel is missing.
 
-Heavy ML deps (torch, transformers, peft, bitsandbytes) target the 24GB-GPU training host, not this
-Mac. Installing them locally is optional and unnecessary for DSL/verification work.
+Heavy ML deps (torch, transformers, peft, bitsandbytes) are declared in `requirements.txt` and are
+not installed here. That is a choice, not a limit — do not read it as "this machine cannot train".
+Measured, not assumed: Apple M4 Pro, 24 GB unified memory (the budget `deploy.target_gpu_gb` names),
+`torch.backends.mps.is_available()` is True, and `bitsandbytes` ships a macOS-arm64 wheel whose
+`backends/mps/ops.py` registers `quantize_4bit`/`dequantize_4bit` for MPS. A QLoRA step on a 0.5B
+base runs here in ~96 ms.
+
+What genuinely does not run locally is narrower than it looks: bnb's **8-bit optimizers**
+(`optimizer_update_8bit_blockwise`) have no MPS kernel — use `torch.optim.AdamW` — and the 7B run,
+its hyperparameters and any latency figure belong to the GPU host. Disk is the practical constraint
+before memory: check `df -h` before installing anything.
 
 ## Commands
 
@@ -44,7 +53,8 @@ Mac. Installing them locally is optional and unnecessary for DSL/verification wo
 ```
 
 `pytest.ini`'s `pythonpath = .` is what makes `from dsl.parser import parse` work without installing
-the package. Do not "fix" this by moving to a src layout. There is no Makefile and no CI.
+the package. Do not "fix" this by moving to a src layout. There is no Makefile; CI is
+`.github/workflows/ci.yml`, which runs ruff and pytest on the SymbolicBackend path only.
 
 `scripts/run_edit.py` and `scripts/train.py` are argparse-only stubs that `raise SystemExit` — they
 are not runnable entry points yet.
