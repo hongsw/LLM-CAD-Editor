@@ -527,12 +527,25 @@ class FreeCADBackend:
 
     def _groove(self, name: str, args: dict[str, Any]) -> Any:
         """A revolved cut into an existing body (grammar.md §4.1)."""
-        owner, _ = self._target_face(args.get("on"))
+        owner, face = self._target_face(args.get("on"))
         profile = args.get("profile")
         sketch = self.objects.get(str(profile)) if isinstance(profile, Ref) else None
         if not isinstance(sketch, dict):
             raise CompileError(f"groove profile is not a compiled sketch: {profile}")
         tool, _ = self._revolution(sketch, args, "groove")
+
+        # Seat the tool on the face it was told to cut. Without this the groove lands wherever
+        # its own profile sketch happens to sit — for a corner-anchored rect, at the plane
+        # origin — so `on=d.face_top` cut the *bottom* of the part while the volume removed
+        # looked correct. Reading `on` and then discarding its position is the same defect as
+        # parsing `plane` and ignoring it.
+        # Measured along the face's OUTWARD normal, not the revolve axis: the tool has to be
+        # seated against the face and extend inward, and which way "inward" points depends on
+        # the face, not on which way the profile happened to sweep.
+        normal = _face_normal(face)
+        reach = max(vertex.Point.dot(normal) for vertex in tool.Vertexes)
+        tool = tool.copy()
+        tool.translate(normal * (face.CenterOfMass.dot(normal) - reach))
 
         target = self.objects[owner]
         cut = target.Shape.cut(tool)

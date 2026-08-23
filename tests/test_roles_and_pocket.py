@@ -647,3 +647,42 @@ def test_a_groove_that_misses_the_body_is_rejected():
             "g = sketch(plane=XZ, circle=[center=mark.axis, r=5]);\n"
             "gr = groove(on=d.face_top, profile=g, axis=XY, angle=360);"
         )
+
+
+def test_a_groove_is_seated_on_the_face_it_was_told_to_cut():
+    """`on=` has to place the cut, not merely name the body.
+
+    The volume alone cannot catch this: a groove that lands at the plane origin removes
+    exactly as much material as one seated on the top face. Only the position differs, and
+    the first version of this operation cut the *bottom* of a part whose program said
+    `on=d.face_top`. Found by rendering the solid and looking at it.
+    """
+    backend = built(
+        "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+        "g = sketch(plane=XZ, rect=[w=30, h=6]);\n"
+        "gr = groove(on=d.face_top, profile=g, axis=XY, angle=360);"
+    )
+    tool, owner = backend.voids["gr"]
+    assert owner == "d"
+    # The disc spans z 0..20, so a groove 6 deep from the top occupies 14..20.
+    assert tool.BoundBox.ZMax == pytest.approx(20.0)
+    assert tool.BoundBox.ZMin == pytest.approx(14.0)
+
+    floor = [
+        f
+        for f in backend.objects["d"].Shape.Faces
+        if type(f.Surface).__name__ == "Plane" and f.CenterOfMass.z == pytest.approx(14.0)
+    ]
+    assert len(floor) == 1, "the groove floor sits 6 mm below the top face"
+
+
+def test_a_groove_on_the_bottom_face_cuts_upward_from_there():
+    """The mirror case, so the fix cannot be a constant that happens to suit face_top."""
+    backend = built(
+        "sk = sketch(plane=XZ, rect=[w=40, h=20]);\nd = revolve(profile=sk, axis=XY, angle=360);\n"
+        "g = sketch(plane=XZ, rect=[w=30, h=6]);\n"
+        "gr = groove(on=d.face_bottom, profile=g, axis=XY, angle=360);"
+    )
+    tool, _ = backend.voids["gr"]
+    assert tool.BoundBox.ZMin == pytest.approx(0.0)
+    assert tool.BoundBox.ZMax == pytest.approx(6.0)
